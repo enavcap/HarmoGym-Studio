@@ -276,6 +276,7 @@ function edition(xml: string, score: Score, analysis: PromptAnalysis, assignment
   };
   analysis.phrases.forEach((phrase, index) => addMark(phrase.start, `Tramo ${index + 1} · ${roleName[phrase.role]}`, green, phrase.role));
   analysis.tonalities.forEach(({ at, label }) => addMark(at, label, green));
+  analysis.enharmony.forEach(({ at, role, label }) => addMark(at, label, green, role));
   addMark(analysis.model.at, 'Motivo inicial', purple, analysis.model.role);
   for (const entry of analysis.recurrences) {
     addMark(entry.at, `Posible reexposición · ${entry.length} ataques`, purple, entry.role);

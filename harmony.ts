@@ -228,5 +228,5 @@ export function analyzeHarmony(score: Score, lines: Line[], keyAt: (at: Position
     previousAt = time;
     lastKey = key.id;
   }
-  return { tonalities, chords, linesOfReport };
+  return { tonalities, chords, linesOfReport, cadential };
 }

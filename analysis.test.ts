@@ -72,6 +72,27 @@ describe('Studio · enunciado MusicXML', () => {
     expect(analysis.matches[0].attacks[0].note.letter).not.toBe('C');
   });
 
+  it('mantiene la apoyatura fuera de la métrica y vincula su enarmonía con la armadura siguiente', () => {
+    const grace = '<note><grace slash="no"/><pitch><step>C</step><alter>1</alter><octave>4</octave></pitch><type>eighth</type></note>';
+    const db = '<note><pitch><step>D</step><alter>-1</alter><octave>4</octave></pitch><duration>2</duration></note>';
+    const key = '<attributes><key><fifths>-5</fifths><mode>major</mode></key></attributes>';
+    const score = parseMusicXML(xml(part('T', [meter + note('C', 4, 8), key + grace + db + rest(6)])));
+    expect(score.lines[0].events).toHaveLength(3);
+    expect(score.lines[0].graceNotes?.[0]).toMatchObject({ at: { measure: 1, tick: 0 }, note: { letter: 'C', accidental: '#' } });
+    const analysis = analyzeScore(score, { soprano: score.lines[0].id }, 'major:C');
+    expect(analysis.enharmony).toHaveLength(1);
+    expect(analysis.enharmony[0].label).toMatch(/Enarmonía.*posible llegada/);
+    expect(analysis.report).toContain('conserva la altura y cambia la grafía');
+  });
+
+  it('registra una apoyatura ordinaria sin marcar una enarmonía', () => {
+    const grace = '<note><grace/><pitch><step>D</step><octave>4</octave></pitch><type>eighth</type></note>';
+    const score = parseMusicXML(xml(part('T', [meter + grace + note('C', 4, 8)])));
+    const analysis = analyzeScore(score, { soprano: score.lines[0].id }, 'major:C');
+    expect(analysis.enharmony).toHaveLength(0);
+    expect(analysis.report).toContain('Apoyatura escrita');
+  });
+
   it('separa pentagramas tras backup y cuenta el pulso compuesto', () => {
     const score = parseMusicXML(xml(part('P', [
       '<attributes><divisions>2</divisions><time><beats>6</beats><beat-type>8</beat-type></time></attributes>'

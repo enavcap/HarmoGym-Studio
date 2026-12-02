@@ -16,7 +16,8 @@ interface Measure {
   pulse: number | null;
   length: number;
 }
-export interface VoiceLine { id: string; label: string; events: ScoreEvent[] }
+export interface GraceNote { at: Position; note: MusicalNote; slash: boolean }
+export interface VoiceLine { id: string; label: string; events: ScoreEvent[]; graceNotes?: GraceNote[] }
 export interface Score {
   unitsPerQuarter: number;
   lines: VoiceLine[];
@@ -122,17 +123,7 @@ export function parseMusicXML(xml: string): Score {
           boundaries.set(`${index}:${at.tick}`, at);
         }
         if (name !== 'note') continue;
-        if (child(node, 'grace')) {
-          warnings.add('Las notas de adorno sin duración se omiten del análisis métrico.');
-          continue;
-        }
-        const chord = Boolean(child(node, 'chord'));
-        if (chord && chordStart === null) throw new Error(`Nota de acorde sin ataque de referencia en el compás ${label}.`);
-        const start: number = chord ? chordStart! : tick;
-        const length = duration(node);
-        chordStart = start;
-        if (!chord) tick += length;
-        furthest = Math.max(furthest, start + length);
+        const grace = child(node, 'grace');
         const pitch = child(node, 'pitch');
         let note: MusicalNote | null = null;
         if (pitch) {
@@ -144,10 +135,9 @@ export function parseMusicXML(xml: string): Score {
             accidental: accidentals[alter ? integer(alter, 'alter', -2, 2) + 2 : 2],
             octave: integer(value(pitch, 'octave'), 'octave', 0, 9),
           };
-        } else if (!child(node, 'rest')) {
-          warnings.add('Se han omitido sonidos sin altura escrita.');
-          continue;
         }
+        const unpitched = !pitch && !child(node, 'rest');
+        if (unpitched) warnings.add('Se han omitido sonidos sin altura escrita.');
         const staff = value(node, 'staff') || '1', voice = value(node, 'voice') || '1';
         const lineId = JSON.stringify([id, staff, voice]);
         let line = lines.get(lineId);
@@ -155,6 +145,18 @@ export function parseMusicXML(xml: string): Score {
           line = { id: lineId, label: `${names.get(id) || id} · pentagrama ${staff} · voz ${voice}`, events: [] };
           lines.set(lineId, line);
         }
+        if (grace) {
+          if (note) (line.graceNotes ??= []).push({ at: { measure: index, tick }, note, slash: grace.getAttribute('slash') === 'yes' });
+          continue;
+        }
+        const chord = Boolean(child(node, 'chord'));
+        if (chord && chordStart === null) throw new Error(`Nota de acorde sin ataque de referencia en el compás ${label}.`);
+        const start: number = chord ? chordStart! : tick;
+        const length = duration(node);
+        chordStart = start;
+        if (!chord) tick += length;
+        furthest = Math.max(furthest, start + length);
+        if (unpitched) continue;
         const notations = child(node, 'notations');
         const ties = [...Array.from(node.children).filter((element) => element.localName === 'tie'), ...Array.from(notations?.children ?? []).filter((element) => element.localName === 'tied')].map((element) => element.getAttribute('type'));
         const beams = Array.from(node.children).filter((element) => element.localName === 'beam')

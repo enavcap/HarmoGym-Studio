@@ -1,6 +1,7 @@
 import { analyzeSlot } from '@/core/harmony/analysis';
 import { noteName } from '@/core/music/noteLabels';
 import { analyzeHarmony, type HarmonicPoint } from './harmony';
+import { analyzeEnharmony, type EnharmonicMark } from './enharmony';
 import { analyzeForm, type Fit, type Phrase, type Recurrence } from './form';
 import { intervalBetween, sameNote } from '@/core/harmony/pitch';
 import { ALL_TONAL_KEYS, tonalKeyLabel } from '@/core/music/tonality/tonalTriadGenerator';
@@ -53,6 +54,7 @@ export interface PromptAnalysis {
   matches: Fit[];
   tonalities: { at: Position; label: string }[];
   chords: HarmonicPoint[];
+  enharmony: EnharmonicMark[];
 }
 
 export function analyzePrompt(score: Score, assignment: Partial<Record<Role, string>>, initialKeyId: string): string {
@@ -108,6 +110,7 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
   const tonalities: PromptAnalysis['tonalities'] = [{ at: { measure: 0, tick: 0 }, label: tonalKeyLabel(initialKey) }];
   const harmonicAnalysis = analyzeHarmony(score, phrases, (position) => keyAt(position) ?? initialKey);
   tonalities.push(...harmonicAnalysis.tonalities);
+  const enharmony = analyzeEnharmony(score, assignment, (position) => keyAt(position) ?? initialKey, harmonicAnalysis.cadential);
   for (const [time, label] of declared) {
     const mark = score.keys.find(({ at: position }) => absolute(score, position) === time)!;
     if (time > 0) tonalities.push({ at: mark.at, label: label || 'Tonalidad indeterminada' });
@@ -145,9 +148,10 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
       ...(themes.length ? themes : ['No se encontró una recurrencia melódico-rítmica de al menos tres ataques.'])], ''),
     section('Pruebas de encaje entre tiple y bajo', exchanges, 'No se encontró un tramo complementario para superponer.'),
     section('Tonalidades y cadencias', harmony, ''),
+    ...(enharmony.report.length ? [section('Apoyaturas e indicios de enarmonía', enharmony.report, '')] : []),
     section('Lectura armónica por negra y subdivisiones', harmonicAnalysis.linesOfReport, 'Sin puntos armónicos interpretables.'),
     ...(score.warnings.length ? [section('Observaciones de importación', score.warnings, '')] : []),
   ].join('\n\n');
   return { report, phrases: phrases.map((phrase) => ({ role: phrase.role, start: phrase.attacks[0].at, end: endPosition(score, phrase) })),
-    model: thematic.model, recurrences: thematic.recurrences, matches: thematic.fits, tonalities: tonalities.sort((left, right) => absolute(score, left.at) - absolute(score, right.at)), chords: harmonicAnalysis.chords };
+    model: thematic.model, recurrences: thematic.recurrences, matches: thematic.fits, tonalities: tonalities.sort((left, right) => absolute(score, left.at) - absolute(score, right.at)), chords: harmonicAnalysis.chords, enharmony: enharmony.marks };
 }
