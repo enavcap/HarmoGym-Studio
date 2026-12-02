@@ -24,3 +24,8 @@ pre { margin-bottom: 0; font: inherit; white-space: pre-wrap; overflow-wrap: any
 .engraved-score svg { display: block; width: 100%; min-width: 36rem; height: auto; }
 .engraved-score svg svg { width: auto; min-width: 0; }
 .engraved-score svg + svg { border-top: 1px solid #d5dad3; }
+/* Replace Verovio's inline SVG stylesheet with equivalent local rules. */
+.engraved-score :is(ellipse, path, polygon, polyline, rect) { stroke: currentColor; }
+.engraved-score :is(.ending, .fing, .reh, .tempo) { font-weight: bold; }
+.engraved-score :is(.dir, .dynam, .mNum) { font-style: italic; }
+.engraved-score .label { font-weight: normal; }
