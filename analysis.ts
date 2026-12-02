@@ -1,18 +1,15 @@
 import { analyzeSlot } from '@/core/harmony/analysis';
 import { noteName } from '@/core/music/noteLabels';
-import { chordForDegree } from '@/core/harmony/linking';
+import { analyzeHarmony, type HarmonicPoint } from './harmony';
 import { intervalBetween, sameNote } from '@/core/harmony/pitch';
 import { ALL_TONAL_KEYS, tonalKeyLabel } from '@/core/music/tonality/tonalTriadGenerator';
 import { keySignatureAccidentalFor, degreeOfLetter } from '@/modules/intervals/keySignature';
-import type { ScaleDegree } from '@/modules/intervals/types';
 import { absolute, location, type Position, type Score, type ScoreEvent, type VoiceLine } from './musicxml';
 
 type Role = 'bass' | 'soprano';
 type PitchedEvent = ScoreEvent & { note: NonNullable<ScoreEvent['note']> };
 interface Phrase { role: Role; attacks: PitchedEvent[]; end: number }
 const roleLabel = { bass: 'bajo', soprano: 'tiple' };
-const degrees: ScaleDegree[] = [1, 2, 3, 4, 5, 6, 7];
-const roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
 
 function collectPhrases(score: Score, line: VoiceLine, role: Role): Phrase[] {
   const events = [...line.events].sort((a, b) => absolute(score, a.at) - absolute(score, b.at));
@@ -62,7 +59,7 @@ export interface PromptAnalysis {
   phrases: { role: Role; start: Position; end: Position }[];
   matches: { source: Position; target: Position; end: Position; role: Role; consonances: number; coincident: number; attacks: PitchedEvent[]; duration: number }[];
   tonalities: { at: Position; label: string }[];
-  chords: { at: Position; role: Role; options: { label: string; notes: PitchedEvent['note'][] }[] }[];
+  chords: HarmonicPoint[];
 }
 
 export function analyzePrompt(score: Score, assignment: Partial<Record<Role, string>>, initialKeyId: string): string {
@@ -158,15 +155,15 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
   }
   const harmony = [`Tonalidad inicial seleccionada · ${tonalKeyLabel(initialKey)}.`];
   const tonalities: PromptAnalysis['tonalities'] = [{ at: { measure: 0, tick: 0 }, label: tonalKeyLabel(initialKey) }];
-  const chords: PromptAnalysis['chords'] = [];
+  const harmonicAnalysis = analyzeHarmony(score, phrases, (position) => keyAt(position) ?? initialKey);
+  tonalities.push(...harmonicAnalysis.tonalities);
   for (const [time, label] of declared) {
     const mark = score.keys.find(({ at: position }) => absolute(score, position) === time)!;
     if (time > 0) tonalities.push({ at: mark.at, label: label || 'Tonalidad indeterminada' });
     harmony.push(`${at(mark.at)} · indicación escrita · ${label}. Una armadura por sí sola admite varias lecturas.`);
   }
-  const chordOptions = new Map<string, ReturnType<typeof chordForDegree>[]>();
   for (const phrase of phrases) {
-    const first = phrase.attacks[0], last = phrase.attacks.at(-1)!;
+    const last = phrase.attacks.at(-1)!;
     const lastKey = keyAt(last.at);
     if (lastKey) {
       const degree = degreeOfLetter(lastKey.tonic.letter, last.note.letter);
@@ -182,28 +179,6 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
         if (bassGesture || upperGesture) harmony.push(`${at(previous.at)} → ${at(last.at)} · ${roleLabel[phrase.role]} ${previousDegree}–${degree}. Gesto compatible con cierre en ${tonalKeyLabel(lastKey)}. La cadencia requiere confirmar las demás voces.`);
       }
     }
-    for (const event of first === last ? [first] : [first, last]) {
-      const key = keyAt(event.at);
-      if (!key) {
-        harmony.push(`${at(event.at)} · tonalidad local indeterminada a partir de la armadura escrita.`);
-        continue;
-      }
-      if (!chordOptions.has(key.id)) chordOptions.set(key.id, degrees.map((degree) => chordForDegree(key, degree)));
-      const options = chordOptions.get(key.id)!.flatMap((chord, index) => {
-        const tone = chord?.tones.find(({ letter, accidental }) => letter === event.note.letter && accidental === event.note.accidental);
-        const inversion = tone && ({ root: '', third: '6', fifth: '6/4', seventh: '' })[tone.role];
-        if (!chord || !tone) return [];
-        const tones = phrase.role === 'bass' ? [...chord.tones.slice(chord.tones.indexOf(tone)), ...chord.tones.slice(0, chord.tones.indexOf(tone))] : chord.tones;
-        let octave = 3;
-        const notes = tones.map(({ letter, accidental }, toneIndex) => {
-          if (toneIndex && 'CDEFGAB'.indexOf(letter) < 'CDEFGAB'.indexOf(tones[toneIndex - 1].letter)) octave++;
-          return { letter, accidental, octave };
-        });
-        return [{ label: `${roman[index]}${phrase.role === 'bass' && inversion ? ` (${inversion})` : ''}`, notes }];
-      });
-      if (options.length) chords.push({ at: event.at, role: phrase.role, options });
-      harmony.push(`${at(event.at)} · ${roleLabel[phrase.role]} · tríadas compatibles en ${tonalKeyLabel(key)}: ${options.map(({ label }) => label).join(', ') || 'ninguna del repertorio diatónico/funcional consultado'}. Lectura provisional.`);
-    }
     for (const event of phrase.attacks) {
       const key = keyAt(event.at);
       if (!key || event.note.accidental === keySignatureAccidentalFor(event.note.letter, key.keySignature)) continue;
@@ -217,9 +192,10 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
     section('Forma · tramos delimitados por silencios, calderones o barras', form, ''),
     section('Relevo de voces y reexposición', exchanges, 'No se localizó un relevo entre tramos separados de bajo y tiple.'),
     section('Motivos recurrentes', themes, 'Sin coincidencias literales de ritmo y perfil interválico en los motivos iniciales de cuatro ataques.'),
-    section('Armonía · indicios del enunciado', harmony, ''),
+    section('Tonalidades y cadencias', harmony, ''),
+    section('Lectura armónica por negra y subdivisiones', harmonicAnalysis.linesOfReport, 'Sin puntos armónicos interpretables.'),
     ...(score.warnings.length ? [section('Observaciones de importación', score.warnings, '')] : []),
   ].join('\n\n');
   return { report, phrases: phrases.map((phrase) => ({ role: phrase.role, start: phrase.attacks[0].at, end: endPosition(score, phrase) })),
-    matches, tonalities, chords };
+    matches, tonalities: tonalities.sort((left, right) => absolute(score, left.at) - absolute(score, right.at)), chords: harmonicAnalysis.chords };
 }

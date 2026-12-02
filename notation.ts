@@ -227,7 +227,7 @@ function chordEvents(score: Score, analysis: PromptAnalysis, alternative: number
       ...option, label: entries.length > 1 ? `${entry.role === 'bass' ? 'B' : 'T'}: ${option.label}` : option.label,
     })));
     return { at: entries[0].at, notes: options[Math.min(alternative, options.length - 1)].notes,
-      label: options.map(({ label }, index) => index === Math.min(alternative, options.length - 1) ? `[${label}]` : label).join(' · ') };
+      label: options[Math.min(alternative, options.length - 1)].label };
   }).sort((left, right) => absolute(score, left.at) - absolute(score, right.at)).flatMap((event, index, events) => {
     const next = events[index + 1]?.at;
     const gap = next?.measure === event.at.measure ? next.tick - event.at.tick : score.measures[event.at.measure].length - event.at.tick;
@@ -279,7 +279,7 @@ function edition(xml: string, score: Score, analysis: PromptAnalysis, assignment
     const projected = projectedEvents(score, match, assignment);
     if (projected.length) appendSupplement(partList, score, `Encaje · ${roleName[match.role]}`, match.role === 'bass' ? 'F' : 'G', projected, purple);
   }
-  if (showChords) appendSupplement(partList, score, 'Tríadas posibles', 'F', chordEvents(score, analysis, alternative), blue);
+  if (showChords) appendSupplement(partList, score, 'Acordes posibles', 'F', chordEvents(score, analysis, alternative), blue);
   return new XMLSerializer().serializeToString(document);
 }
 
@@ -315,7 +315,7 @@ export function renderNotation(container: HTMLElement, xml: string, score: Score
   }
   const alternatives = document.createElement('select');
   const alternativeLabel = document.createElement('label');
-  alternativeLabel.textContent = 'Tríada dibujada por posición';
+  alternativeLabel.textContent = 'Acorde dibujado por posición';
   alternativeLabel.append(alternatives);
   const optionGroups = Map.groupBy(analysis.chords, ({ at }) => absolute(score, at));
   const maxOptions = Math.max(0, ...[...optionGroups.values()].map((entries) => entries.reduce((sum, entry) => sum + entry.options.length, 0)));

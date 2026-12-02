@@ -23,7 +23,7 @@ app.innerHTML = `
 <section id="visual-score" hidden aria-labelledby="score-heading">
   <div class="score-heading"><h2 id="score-heading" tabindex="-1">Partitura analizada</h2>
   <button type="button" id="toggle-chords" aria-controls="notation" aria-expanded="false">Mostrar pentagrama de acordes</button></div>
-  <p class="score-caption">Las marcas verdes señalan los tramos y las tonalidades de referencia. El encaje y las tríadas se muestran en pentagramas añadidos.</p>
+  <p class="score-caption">Las marcas verdes señalan los tramos, las tonalidades de referencia y las llegadas tonales posibles. El encaje y los acordes posibles se muestran en pentagramas añadidos.</p>
   <div id="notation"></div>
 </section>
 <section id="report" hidden><h2>Informe de análisis</h2><pre tabindex="0"></pre></section>

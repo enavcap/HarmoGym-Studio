@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { analyzePrompt } from './analysis';
+import { analyzePrompt, analyzeScore } from './analysis';
 import { location, parseMusicXML } from './musicxml';
 
 const note = (letter: string, octave: number, duration = 2, extra = '') =>
@@ -21,6 +21,27 @@ describe('Studio · enunciado MusicXML', () => {
     expect(report).toContain('c. 1, pulso 1 ↔ c. 2, pulso 1');
     expect(report).toContain('4 de 4 ataques coincidentes');
     expect(report).toContain('c. 2, pulso 3 → c. 2, pulso 4');
+  });
+
+  it('mantiene la lectura por negras y omite la corchea de paso', () => {
+    const score = parseMusicXML(xml(
+      part('T', [meter + note('C', 4, 1) + note('D', 4, 1) + note('E', 4, 6)]),
+      part('B', [meter + note('C', 3, 8)]),
+    ));
+    const analysis = analyzeScore(score, { soprano: score.lines[0].id, bass: score.lines[1].id }, 'major:C');
+    expect(analysis.chords.map(({ at }) => at.tick)).toEqual([0, 8, 16, 24]);
+  });
+
+  it('analiza una dominante en corchea y señala una llegada tonal apoyada por las dos voces', () => {
+    const altered = '<note><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>1</duration></note>';
+    const score = parseMusicXML(xml(
+      part('T', [meter + note('E', 4, 1) + altered + note('G', 4, 6)]),
+      part('B', [meter + note('C', 3, 1) + note('D', 3, 1) + note('G', 3, 6)]),
+    ));
+    const analysis = analyzeScore(score, { soprano: score.lines[0].id, bass: score.lines[1].id }, 'major:C');
+    const onEighth = analysis.chords.find(({ at }) => at.tick === 4);
+    expect(onEighth?.options[0].label).toBe('V');
+    expect(analysis.tonalities).toContainEqual({ at: { measure: 0, tick: 8 }, label: 'Sol mayor · llegada posible' });
   });
 
   it('separa pentagramas tras backup y cuenta el pulso compuesto', () => {
