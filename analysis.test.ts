@@ -44,6 +44,34 @@ describe('Studio · enunciado MusicXML', () => {
     expect(analysis.tonalities).toContainEqual({ at: { measure: 0, tick: 8 }, label: 'Sol mayor · llegada posible' });
   });
 
+  it('extiende la reexposición del inicio a través de una división formal y para al divergir', () => {
+    const double = '<barline><bar-style>light-light</bar-style></barline>';
+    const notes = (letters: string, octave: number) => [...letters].map((letter) => note(letter, octave)).join('');
+    const score = parseMusicXML(xml(part('T', [meter + notes('CDED', 4) + double, notes('EFGC', 4), rest(8),
+      notes('FGAG', 4), notes('ABAC', 4).replace('<step>B</step>', '<step>B</step><alter>-1</alter>')])));
+    const analysis = analyzeScore(score, { soprano: score.lines[0].id }, 'major:C');
+    expect(analysis.recurrences).toContainEqual({
+      at: { measure: 3, tick: 0 }, end: { measure: 4, tick: 16 },
+      role: 'soprano', length: 6, transport: 'cuarta justa ascendente',
+    });
+  });
+
+  it('prueba el tiple transportado sobre todo el bajo del motivo inicial', () => {
+    const notes = (letters: string, octave: number) => [...letters].map((letter) => note(letter, octave)).join('');
+    const score = parseMusicXML(xml(
+      part('B', [meter + notes('CDED', 3), rest(8)]),
+      part('T', [meter + rest(8), notes('CDED', 4)]),
+    ));
+    const analysis = analyzeScore(score, { bass: score.lines[0].id, soprano: score.lines[1].id }, 'major:C');
+    expect(analysis.recurrences[0]).toMatchObject({ role: 'soprano', length: 4, transport: 'octava justa ascendente' });
+    expect(analysis.matches[0]).toMatchObject({
+      source: { measure: 1, tick: 0 }, target: { measure: 0, tick: 0 }, role: 'soprano',
+      duration: 32, consonances: 4,
+    });
+    expect(analysis.matches[0].transport).not.toBe('sin transporte');
+    expect(analysis.matches[0].attacks[0].note.letter).not.toBe('C');
+  });
+
   it('separa pentagramas tras backup y cuenta el pulso compuesto', () => {
     const score = parseMusicXML(xml(part('P', [
       '<attributes><divisions>2</divisions><time><beats>6</beats><beat-type>8</beat-type></time></attributes>'
@@ -69,7 +97,7 @@ describe('Studio · enunciado MusicXML', () => {
       rest(8),
       [...'GABC'].map((letter) => note(letter, letter === 'C' ? 5 : 4)).join(''),
     ])));
-    expect(analyzePrompt(score, { soprano: score.lines[0].id }, 'major:C')).toContain('mismo ritmo y perfil interválico en c. 1, pulso 1 / c. 3, pulso 1');
+    expect(analyzePrompt(score, { soprano: score.lines[0].id }, 'major:C')).toContain('c. 3, pulso 1 → c. 3, pulso 5 · tiple · 4 ataques del motivo inicial · quinta justa ascendente');
   });
 
   it('rechaza XML mal formado, voces duplicadas y líneas polifónicas', () => {

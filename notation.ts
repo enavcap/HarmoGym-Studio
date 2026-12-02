@@ -104,7 +104,7 @@ function direction(measure: Element, text: string, offset: number, color: string
   return node;
 }
 
-interface SupplementEvent { at: Position; notes: Pitch[]; duration: number; label?: string; beams?: Beam[] }
+interface SupplementEvent { at: Position; notes: Pitch[]; duration: number; label?: string; beams?: Beam[]; tieIn?: boolean; tieOut?: boolean }
 
 function noteType(quarters: number) {
   const types = ['whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th'];
@@ -139,7 +139,7 @@ function appendSupplement(partList: Element, score: Score, title: string, clef: 
     }
     let cursor = 0;
     const writtenAccidentals = new Map<string, number>();
-    for (const { at, notes, duration, label, beams } of byMeasure.get(index) ?? []) {
+    for (const { at, notes, duration, label, beams, tieIn, tieOut } of byMeasure.get(index) ?? []) {
       if (at.tick > cursor) {
         const forward = xmlNode(document, 'forward');
         forward.append(xmlNode(document, 'duration', at.tick - cursor));
@@ -155,7 +155,10 @@ function appendSupplement(partList: Element, score: Score, title: string, clef: 
         if (alter) height.append(xmlNode(document, 'alter', alter));
         height.append(xmlNode(document, 'octave', pitch.octave));
         if (order) note.append(xmlNode(document, 'chord'));
-        note.append(height, xmlNode(document, 'duration', duration), xmlNode(document, 'voice', 1));
+        note.append(height, xmlNode(document, 'duration', duration));
+        const ties = [...(tieIn ? ['stop'] : []), ...(tieOut ? ['start'] : [])];
+        for (const type of ties) note.append(xmlNode(document, 'tie', undefined, { type }));
+        note.append(xmlNode(document, 'voice', 1));
         if (shape) {
           note.append(xmlNode(document, 'type', shape.type));
           for (let dot = 0; dot < shape.dots; dot++) note.append(xmlNode(document, 'dot'));
@@ -168,6 +171,11 @@ function appendSupplement(partList: Element, score: Score, title: string, clef: 
         }
         if (label) note.append(xmlNode(document, 'stem', 'none'));
         for (const beam of beams ?? []) note.append(xmlNode(document, 'beam', beam.value, { number: beam.number }));
+        if (ties.length) {
+          const notations = xmlNode(document, 'notations');
+          for (const type of ties) notations.append(xmlNode(document, 'tied', undefined, { type }));
+          note.append(notations);
+        }
         measure.append(note);
       }
       cursor = at.tick + duration;
@@ -183,12 +191,20 @@ function projectedEvents(score: Score, match: Match, assignment: Record<Role, st
     const offset = absolute(score, event.at) - source;
     if (offset >= match.duration) return [];
     const start = target + offset;
-    const measure = score.offsets.findLastIndex((time) => time <= start);
-    const tick = start - score.offsets[measure];
-    const duration = Math.min(event.duration, match.duration - offset, score.measures[measure].length - tick);
-    if (duration <= 0 || existing.some((other) => absolute(score, other.at) < start + duration
-      && absolute(score, other.at) + other.duration > start)) return [];
-    return [{ at: { measure, tick }, notes: [event.note], duration, sourceBeams: duration === event.duration ? event.beams : undefined, beams: [] as Beam[] }];
+    const end = start + Math.min(event.duration, match.duration - offset);
+    if (existing.some((other) => absolute(score, other.at) < end && absolute(score, other.at) + other.duration > start)) return [];
+    const fragments = [];
+    for (let cursor = start; cursor < end;) {
+      const measure = score.offsets.findLastIndex((time) => time <= cursor);
+      const tick = cursor - score.offsets[measure];
+      const duration = Math.min(end - cursor, score.measures[measure].length - tick);
+      if (duration <= 0) break;
+      fragments.push({ at: { measure, tick }, notes: [event.note], duration,
+        tieIn: cursor > start, tieOut: cursor + duration < end,
+        sourceBeams: duration === event.duration ? event.beams : undefined, beams: [] as Beam[] });
+      cursor += duration;
+    }
+    return fragments;
   });
   // Copy complete groups only. A clipped or displaced fragment may leave an open
   // group, which Verovio could otherwise join to unrelated notes.
@@ -260,9 +276,13 @@ function edition(xml: string, score: Score, analysis: PromptAnalysis, assignment
   };
   analysis.phrases.forEach((phrase, index) => addMark(phrase.start, `Tramo ${index + 1} · ${roleName[phrase.role]}`, green, phrase.role));
   analysis.tonalities.forEach(({ at, label }) => addMark(at, label, green));
+  addMark(analysis.model.at, 'Motivo inicial', purple, analysis.model.role);
+  for (const entry of analysis.recurrences) {
+    addMark(entry.at, `Posible reexposición · ${entry.length} ataques`, purple, entry.role);
+  }
   if (match) {
-    addMark(match.source, 'Modelo', purple, match.role);
-    addMark(match.target, 'Posible reexposición', purple);
+    if (absolute(score, match.source) !== absolute(score, analysis.model.at)) addMark(match.source, 'Tiple de referencia', purple, 'soprano');
+    addMark(match.target, 'Lugar de encaje', purple, 'bass');
   }
   let partList = child(root, 'part-list');
   if (!partList) {
@@ -302,17 +322,13 @@ export function renderNotation(container: HTMLElement, xml: string, score: Score
   assignment: Record<Role, string>, toggle: HTMLButtonElement) {
   const matchPicker = document.createElement('select');
   const matchLabel = document.createElement('label');
-  matchLabel.textContent = 'Posible reexposición';
+  matchLabel.textContent = 'Prueba de encaje del tiple sobre el bajo';
   matchLabel.append(matchPicker);
   matchPicker.add(new Option('Sin superposición', ''));
   analysis.matches.forEach((match, index) => matchPicker.add(new Option(
-    `${location(score, match.source)} → ${location(score, match.target)} · ${match.consonances}/${match.coincident} consonancias`, String(index))));
+    `${location(score, match.source)} → ${location(score, match.target)} · ${match.transport} · ${Number((match.duration / score.unitsPerQuarter).toFixed(2))} negras`, String(index))));
   matchLabel.hidden = !analysis.matches.length;
-  if (analysis.matches.length) {
-    const best = analysis.matches.reduce((left, right) =>
-      right.consonances / right.coincident > left.consonances / left.coincident ? right : left);
-    matchPicker.value = String(analysis.matches.indexOf(best));
-  }
+  if (analysis.matches.length) matchPicker.value = '0';
   const alternatives = document.createElement('select');
   const alternativeLabel = document.createElement('label');
   alternativeLabel.textContent = 'Acorde dibujado por posición';
@@ -346,7 +362,7 @@ export function renderNotation(container: HTMLElement, xml: string, score: Score
     const request = ++engraving;
     const match = matchPicker.value === '' ? undefined : analysis.matches[Number(matchPicker.value)];
     caption.textContent = match
-      ? `${roleName[match.role]} en morado · ${match.consonances} de ${match.coincident} ataques coincidentes son consonantes.`
+      ? `Tiple en morado · ${match.transport} · ${Number((match.duration / score.unitsPerQuarter).toFixed(2))} negras de encaje.${match.coincident ? ` ${match.consonances} de ${match.coincident} ataques coincidentes son consonantes.` : ''}`
       : analysis.matches.length ? '' : 'No se ha localizado una superposición candidata.';
     status.textContent = 'Preparando la partitura…';
     try {

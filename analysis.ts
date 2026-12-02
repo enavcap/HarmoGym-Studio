@@ -1,14 +1,13 @@
 import { analyzeSlot } from '@/core/harmony/analysis';
 import { noteName } from '@/core/music/noteLabels';
 import { analyzeHarmony, type HarmonicPoint } from './harmony';
+import { analyzeForm, type Fit, type Phrase, type Recurrence } from './form';
 import { intervalBetween, sameNote } from '@/core/harmony/pitch';
 import { ALL_TONAL_KEYS, tonalKeyLabel } from '@/core/music/tonality/tonalTriadGenerator';
 import { keySignatureAccidentalFor, degreeOfLetter } from '@/modules/intervals/keySignature';
 import { absolute, location, type Position, type Score, type ScoreEvent, type VoiceLine } from './musicxml';
 
 type Role = 'bass' | 'soprano';
-type PitchedEvent = ScoreEvent & { note: NonNullable<ScoreEvent['note']> };
-interface Phrase { role: Role; attacks: PitchedEvent[]; end: number }
 const roleLabel = { bass: 'bajo', soprano: 'tiple' };
 
 function collectPhrases(score: Score, line: VoiceLine, role: Role): Phrase[] {
@@ -46,18 +45,12 @@ function endPosition(score: Score, phrase: Phrase): Position {
   return { measure, tick: phrase.end - score.offsets[measure] };
 }
 
-function motifKey(attacks: PitchedEvent[]): string {
-  const start = attacks[0].note;
-  return attacks.map(({ note, duration }) => {
-    const interval = intervalBetween(start, note);
-    return `${interval.steps}:${interval.semitones}:${duration}`;
-  }).join('|');
-}
-
 export interface PromptAnalysis {
   report: string;
   phrases: { role: Role; start: Position; end: Position }[];
-  matches: { source: Position; target: Position; end: Position; role: Role; consonances: number; coincident: number; attacks: PitchedEvent[]; duration: number }[];
+  model: { at: Position; role: Role };
+  recurrences: Recurrence[];
+  matches: Fit[];
   tonalities: { at: Position; label: string }[];
   chords: HarmonicPoint[];
 }
@@ -106,53 +99,11 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
   };
   const extent = (phrase: Phrase) => `${at(phrase.attacks[0].at)} a ${at(phrase.attacks.at(-1)!.at)} (último ataque)`;
   const form = phrases.map((phrase) => `${extent(phrase)} · ${roleLabel[phrase.role]} dado · ${phrase.attacks.length} ataques. Fin del tramo en ${at(endPosition(score, phrase))}.`);
-  const openings = phrases.map((phrase) => phrase.attacks.slice(0, 4)).filter((notes) => notes.length === 4);
-  const patterns = new Map<string, { first: Position; occurrences: Position[] }>();
-  for (const notes of openings) {
-    patterns.set(motifKey(notes), { first: patterns.get(motifKey(notes))?.first ?? notes[0].at, occurrences: [] });
-  }
-  for (const phrase of phrases) {
-    for (let index = 0; index + 4 <= phrase.attacks.length; index++) {
-      const window = phrase.attacks.slice(index, index + 4);
-      patterns.get(motifKey(window))?.occurrences.push(window[0].at);
-    }
-  }
-  const themes = [...patterns.values()].filter(({ occurrences }) => occurrences.length > 1).map(({ first, occurrences }) =>
-    `${at(first)} · motivo de cuatro ataques con el mismo ritmo y perfil interválico en ${occurrences.map(at).join(' / ')}. Puede estar transportado.`);
-  const exchanges: string[] = [];
-  const matches: PromptAnalysis['matches'] = [];
-  for (let i = 1; i < phrases.length; i++) {
-    const previous = phrases[i - 1], current = phrases[i];
-    if (previous.role === current.role || previous.end > absolute(score, current.attacks[0].at)) continue;
-    exchanges.push(`${at(current.attacks[0].at)} · relevo de ${roleLabel[previous.role]} a ${roleLabel[current.role]}. Contrastar el inicio de ambos tramos (${at(previous.attacks[0].at)} / ${at(current.attacks[0].at)}) para buscar una posible reexposición. La coincidencia formal requiere comprobar el encaje entre voces.`);
-  }
-  // Compare complementary openings without treating the implied accompaniment as given.
-  for (const [index, first] of phrases.entries()) {
-    for (const second of phrases.slice(index + 1)) {
-      if (first.role === second.role || first.end > absolute(score, second.attacks[0].at)) continue;
-      const bass = first.role === 'bass' ? first : second;
-      const upper = first.role === 'soprano' ? first : second;
-      const bassStart = absolute(score, bass.attacks[0].at);
-      const upperStart = absolute(score, upper.attacks[0].at);
-      const duration = Math.min(bass.end - bassStart, upper.end - upperStart);
-      const upperEvents = upper.attacks.map((event) => ({ event, time: absolute(score, event.at) - upperStart }));
-      const bassEvents = bass.attacks.map((event) => ({ event, time: absolute(score, event.at) - bassStart }));
-      const sharedAttacks = bassEvents.filter(({ time }) => time < duration && upperEvents.some((event) => event.time === time));
-      if (sharedAttacks.length < 3) continue;
-      let consonances = 0;
-      for (const { event, time } of sharedAttacks) {
-        const top = upperEvents.find((entry) => entry.time === time)!.event;
-        const interval = intervalBetween(event.note, top.note);
-        const imperfect = [3, 6].includes(interval.simple) && ['major', 'minor'].includes(interval.quality ?? '');
-        const perfect = [1, 5].includes(interval.simple) && interval.quality === 'perfect';
-        if (interval.semitones >= 0 && (imperfect || perfect)) consonances++;
-      }
-      matches.push({ source: first.attacks[0].at, target: second.attacks[0].at,
-        end: endPosition(score, second), role: first.role, consonances, coincident: sharedAttacks.length,
-        attacks: first.attacks, duration });
-      exchanges.push(`${at(first.attacks[0].at)} ↔ ${at(second.attacks[0].at)} · superposición de bajo y tiple: ${consonances} de ${sharedAttacks.length} ataques coincidentes forman consonancia. Comprobación parcial de encaje para reexposición. Las disonancias y los finales requieren interpretación.`);
-    }
-  }
+  const thematic = analyzeForm(score, phrases);
+  const themes = thematic.recurrences.map(({ at: entry, end, role, length, transport }) =>
+    `${at(entry)} → ${at(end)} · ${roleLabel[role]} · ${length} ataques del motivo inicial · ${transport}.`);
+  const exchanges = thematic.fits.map((fit) =>
+    `${at(fit.source)} ↔ ${at(fit.target)} · tiple ${fit.transport} sobre el bajo, durante ${Number((fit.duration / score.unitsPerQuarter).toFixed(2))} negras · ${fit.consonances} de ${fit.coincident} ataques coincidentes consonantes.`);
   const harmony = [`Tonalidad inicial seleccionada · ${tonalKeyLabel(initialKey)}.`];
   const tonalities: PromptAnalysis['tonalities'] = [{ at: { measure: 0, tick: 0 }, label: tonalKeyLabel(initialKey) }];
   const harmonicAnalysis = analyzeHarmony(score, phrases, (position) => keyAt(position) ?? initialKey);
@@ -190,12 +141,13 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
   const section = (heading: string, lines: string[], empty: string) => [heading, ...(lines.length ? lines : [empty])].join('\n');
   const report = [
     section('Forma · tramos delimitados por silencios, calderones o barras', form, ''),
-    section('Relevo de voces y reexposición', exchanges, 'No se localizó un relevo entre tramos separados de bajo y tiple.'),
-    section('Motivos recurrentes', themes, 'Sin coincidencias literales de ritmo y perfil interválico en los motivos iniciales de cuatro ataques.'),
+    section('Reexposición del motivo inicial', [`Modelo · ${at(thematic.model.at)} · ${roleLabel[thematic.model.role]}.`,
+      ...(themes.length ? themes : ['No se encontró una recurrencia melódico-rítmica de al menos tres ataques.'])], ''),
+    section('Pruebas de encaje entre tiple y bajo', exchanges, 'No se encontró un tramo complementario para superponer.'),
     section('Tonalidades y cadencias', harmony, ''),
     section('Lectura armónica por negra y subdivisiones', harmonicAnalysis.linesOfReport, 'Sin puntos armónicos interpretables.'),
     ...(score.warnings.length ? [section('Observaciones de importación', score.warnings, '')] : []),
   ].join('\n\n');
   return { report, phrases: phrases.map((phrase) => ({ role: phrase.role, start: phrase.attacks[0].at, end: endPosition(score, phrase) })),
-    matches, tonalities: tonalities.sort((left, right) => absolute(score, left.at) - absolute(score, right.at)), chords: harmonicAnalysis.chords };
+    model: thematic.model, recurrences: thematic.recurrences, matches: thematic.fits, tonalities: tonalities.sort((left, right) => absolute(score, left.at) - absolute(score, right.at)), chords: harmonicAnalysis.chords };
 }
