@@ -23,7 +23,7 @@ app.innerHTML = `
 <section id="visual-score" hidden aria-labelledby="score-heading">
   <div class="score-heading"><h2 id="score-heading" tabindex="-1">Partitura analizada</h2>
   <button type="button" id="toggle-chords" aria-controls="notation" aria-expanded="false">Mostrar pentagrama de acordes</button></div>
-  <p class="score-caption">En verde, los tramos dados. Las tonalidades proceden de la referencia inicial y de las armaduras escritas. Las tríadas son alternativas en los inicios y finales de tramo.</p>
+  <p class="score-caption">Las marcas verdes señalan los tramos y las tonalidades de referencia. El encaje y las tríadas se muestran en pentagramas añadidos.</p>
   <div id="notation"></div>
 </section>
 <section id="report" hidden><h2>Informe de análisis</h2><pre tabindex="0"></pre></section>
@@ -40,11 +40,7 @@ const output = app.querySelector('pre')!;
 const visualScore = app.querySelector<HTMLElement>('#visual-score')!;
 const notation = app.querySelector<HTMLElement>('#notation')!;
 const toggle = app.querySelector<HTMLButtonElement>('#toggle-chords')!;
-toggle.addEventListener('click', () => {
-  const visible = notation.classList.toggle('show-chords');
-  toggle.setAttribute('aria-expanded', String(visible));
-  toggle.textContent = visible ? 'Ocultar pentagrama de acordes' : 'Mostrar pentagrama de acordes';
-});
+let sourceXML = '';
 let score: Score | undefined;
 
 function invalidateReport() {
@@ -57,6 +53,7 @@ function invalidateReport() {
 file.addEventListener('change', async () => {
   const selected = file.files?.[0];
   score = undefined;
+  sourceXML = '';
   fields.hidden = true;
   invalidateReport();
   status.textContent = '';
@@ -66,6 +63,7 @@ file.addEventListener('change', async () => {
     const xml = await selected.text();
     if (file.files?.[0] !== selected) return;
     score = parseMusicXML(xml);
+    sourceXML = xml;
     for (const select of [soprano, bass]) {
       select.replaceChildren(new Option('Sin asignar', ''), ...score.lines.map((line) => new Option(line.label, line.id)));
     }
@@ -89,8 +87,8 @@ form.addEventListener('submit', (event) => {
   try {
     const assignment = { soprano: soprano.value, bass: bass.value };
     const analysis = analyzeScore(score, assignment, key.value);
-    renderNotation(notation, score, analysis, assignment);
     visualScore.hidden = false;
+    renderNotation(notation, sourceXML, score, analysis, assignment, toggle);
     output.textContent = analysis.report;
     status.textContent = 'Análisis generado.';
     report.hidden = false;
