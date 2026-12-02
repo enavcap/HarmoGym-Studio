@@ -1,5 +1,5 @@
 import type { PromptAnalysis } from './analysis';
-import { absolute, location, type Position, type Score, type ScoreEvent } from './musicxml';
+import { absolute, location, type Beam, type Position, type Score, type ScoreEvent } from './musicxml';
 
 type Role = 'soprano' | 'bass';
 type Match = PromptAnalysis['matches'][number];
@@ -104,7 +104,7 @@ function direction(measure: Element, text: string, offset: number, color: string
   return node;
 }
 
-interface SupplementEvent { at: Position; notes: Pitch[]; duration: number; label?: string }
+interface SupplementEvent { at: Position; notes: Pitch[]; duration: number; label?: string; beams?: Beam[] }
 
 function noteType(quarters: number) {
   const types = ['whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th'];
@@ -139,7 +139,7 @@ function appendSupplement(partList: Element, score: Score, title: string, clef: 
     }
     let cursor = 0;
     const writtenAccidentals = new Map<string, number>();
-    for (const { at, notes, duration, label } of byMeasure.get(index) ?? []) {
+    for (const { at, notes, duration, label, beams } of byMeasure.get(index) ?? []) {
       if (at.tick > cursor) {
         const forward = xmlNode(document, 'forward');
         forward.append(xmlNode(document, 'duration', at.tick - cursor));
@@ -167,6 +167,7 @@ function appendSupplement(partList: Element, score: Score, title: string, clef: 
           writtenAccidentals.set(position, alter);
         }
         if (label) note.append(xmlNode(document, 'stem', 'none'));
+        for (const beam of beams ?? []) note.append(xmlNode(document, 'beam', beam.value, { number: beam.number }));
         measure.append(note);
       }
       cursor = at.tick + duration;
@@ -178,7 +179,7 @@ function projectedEvents(score: Score, match: Match, assignment: Record<Role, st
   const source = absolute(score, match.source);
   const target = absolute(score, match.target);
   const existing = score.lines.find(({ id }) => id === assignment[match.role])?.events.filter(({ note }) => note) ?? [];
-  return match.attacks.flatMap((event) => {
+  const projected = match.attacks.flatMap((event) => {
     const offset = absolute(score, event.at) - source;
     if (offset >= match.duration) return [];
     const start = target + offset;
@@ -187,8 +188,36 @@ function projectedEvents(score: Score, match: Match, assignment: Record<Role, st
     const duration = Math.min(event.duration, match.duration - offset, score.measures[measure].length - tick);
     if (duration <= 0 || existing.some((other) => absolute(score, other.at) < start + duration
       && absolute(score, other.at) + other.duration > start)) return [];
-    return [{ at: { measure, tick }, notes: [event.note], duration }];
+    return [{ at: { measure, tick }, notes: [event.note], duration, sourceBeams: duration === event.duration ? event.beams : undefined, beams: [] as Beam[] }];
   });
+  // Copy complete groups only. A clipped or displaced fragment may leave an open
+  // group, which Verovio could otherwise join to unrelated notes.
+  const groups = new Map<string, { event: SupplementEvent; beam: Beam }[]>();
+  let previous: SupplementEvent | undefined;
+  for (const event of projected) {
+    if (!previous || previous.at.measure !== event.at.measure || previous.at.tick + previous.duration !== event.at.tick) groups.clear();
+    const beams = event.sourceBeams ?? [];
+    for (const number of groups.keys()) if (!beams.some((beam) => beam.number === number)) groups.delete(number);
+    for (const beam of beams) {
+      if (beam.value === 'begin') groups.set(beam.number, [{ event, beam }]);
+      else if (beam.value.endsWith('hook')) event.beams.push(beam);
+      else {
+        const group = groups.get(beam.number);
+        if (!group) continue;
+        group.push({ event, beam });
+        if (beam.value === 'end') {
+          for (const item of group) item.event.beams!.push(item.beam);
+          groups.delete(beam.number);
+        }
+      }
+    }
+    previous = event;
+  }
+  for (const event of projected) {
+    if (!event.beams.some(({ number }) => number === '1')) event.beams.length = 0;
+    event.beams.sort((left, right) => Number(left.number) - Number(right.number));
+  }
+  return projected;
 }
 
 function chordEvents(score: Score, analysis: PromptAnalysis, alternative: number): SupplementEvent[] {

@@ -1,6 +1,7 @@
 import type { Accidental, MusicalNote, NoteLetter } from '@/modules/intervals/types';
 
 export interface Position { measure: number; tick: number }
+export interface Beam { number: string; value: string }
 export interface ScoreEvent {
   at: Position;
   duration: number;
@@ -8,6 +9,7 @@ export interface ScoreEvent {
   tieIn: boolean;
   tieOut: boolean;
   fermata: boolean;
+  beams?: Beam[];
 }
 interface Measure {
   label: string;
@@ -155,7 +157,10 @@ export function parseMusicXML(xml: string): Score {
         }
         const notations = child(node, 'notations');
         const ties = [...Array.from(node.children).filter((element) => element.localName === 'tie'), ...Array.from(notations?.children ?? []).filter((element) => element.localName === 'tied')].map((element) => element.getAttribute('type'));
-        line.events.push({ at: { measure: index, tick: start }, duration: length, note, tieIn: ties.includes('stop') || ties.includes('continue'), tieOut: ties.includes('start') || ties.includes('continue'), fermata: Boolean(notations && child(notations, 'fermata')) });
+        const beams = Array.from(node.children).filter((element) => element.localName === 'beam')
+          .map((beam) => ({ number: beam.getAttribute('number') ?? '1', value: beam.textContent?.trim() ?? '' }))
+          .filter(({ number, value }) => /^[1-8]$/.test(number) && ['begin', 'continue', 'end', 'forward hook', 'backward hook'].includes(value));
+        line.events.push({ ...(beams.length ? { beams } : {}), at: { measure: index, tick: start }, duration: length, note, tieIn: ties.includes('stop') || ties.includes('continue'), tieOut: ties.includes('start') || ties.includes('continue'), fermata: Boolean(notations && child(notations, 'fermata')) });
       }
       const length = furthest || nominalLength;
       if (!knownMeasure) score.measures.push({ label, pulse, length });
