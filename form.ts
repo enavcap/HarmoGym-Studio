@@ -1,6 +1,5 @@
 import { intervalBetween, intervalLabel } from '@/core/harmony/pitch';
-import { diatonicPosition, letterFromIndex, pitchSemitones } from '@/modules/intervals/theory';
-import { absolute, type Position, type Score, type ScoreEvent } from './musicxml';
+import { absolute, metricPhase, type Position, type Score, type ScoreEvent } from './musicxml';
 
 type Role = 'bass' | 'soprano';
 type Pitch = NonNullable<ScoreEvent['note']>;
@@ -10,12 +9,11 @@ export interface Recurrence { at: Position; end: Position; role: Role; length: n
 export interface Fit {
   source: Position;
   target: Position;
-  role: 'soprano';
+  role: 'bass';
   consonances: number;
   coincident: number;
   attacks: PitchedEvent[];
   duration: number;
-  transport: string;
   quality: number;
 }
 const minimumAttacks = 3;
@@ -48,20 +46,6 @@ function findRecurrence(score: Score, model: PitchedEvent[], candidate: PitchedE
     if (expected.duration !== actual.duration) break;
   }
   return { length, duration };
-}
-
-const accidentals = ['bb', 'b', '', '#', '##'] as const;
-const ascending = [[0], [1, 2], [3, 4], [5], [7], [8, 9], [10, 11], [12]];
-const transpositions = ascending.flatMap((chromatic, steps) => chromatic.flatMap((semitones) => steps
-  ? [{ steps, semitones }, { steps: -steps, semitones: -semitones }]
-  : [{ steps, semitones }]));
-
-function transpose(note: Pitch, steps: number, semitones: number): Pitch | undefined {
-  const position = diatonicPosition(note) + steps;
-  const octave = Math.floor(position / 7);
-  const letter = letterFromIndex(position);
-  const accidental = accidentals[pitchSemitones(note) + semitones - pitchSemitones({ letter, octave, accidental: '' }) + 2];
-  return octave >= 0 && octave <= 9 && accidental !== undefined ? { letter, octave, accidental } : undefined;
 }
 
 function relative(score: Score, attacks: PitchedEvent[]) {
@@ -143,58 +127,39 @@ export function analyzeForm(score: Score, phrases: Phrase[]) {
     }
     return merged;
   });
-  const locate = (role: Role, at: Position, limit: number) => {
-    const phrase = continuous.find((entry) => entry.role === role && entry.attacks.some((attack) => attack.at === at))!;
-    const index = phrase.attacks.findIndex((attack) => attack.at === at);
-    return { phrase, index, duration: Math.min(limit, phrase.end - absolute(score, at)) };
-  };
-  const anchors = [locate(model.role, model.attacks[0].at, Infinity),
-    ...recurrences.map((entry) => locate(entry.role, entry.at, absolute(score, entry.end) - absolute(score, entry.at)))];
-  const writtenUpper = tracks.get('soprano') ?? [];
-
   const fits: Fit[] = [];
-  const seen = new Set<string>();
-  for (const anchor of anchors) {
-    const thematic = anchor.phrase.attacks.slice(anchor.index);
-    const anchorStart = absolute(score, thematic[0].at);
-    for (const other of continuous) {
-      if (other.role === anchor.phrase.role || other.attacks.length < minimumAttacks) continue;
-      const otherStart = absolute(score, other.attacks[0].at);
-      // A test projection is only needed when the given voices occur separately.
-      if (anchorStart < other.end && otherStart < anchorStart + anchor.duration) continue;
-      let duration = Math.min(anchor.duration, other.end - otherStart);
-      const bass = anchor.phrase.role === 'bass' ? thematic : other.attacks;
-      const upper = anchor.phrase.role === 'soprano' ? thematic : other.attacks;
-      const source = upper[0].at, target = bass[0].at;
-      const targetTime = absolute(score, target);
-      const obstruction = writtenUpper.find((event) => {
-        const time = absolute(score, event.at);
-        return time < targetTime + duration && time + event.duration > targetTime;
-      });
-      if (obstruction) duration = Math.min(duration, absolute(score, obstruction.at) - targetTime);
-      if (duration <= 0) continue;
-      const identity = `${absolute(score, source)}:${absolute(score, target)}:${duration}`;
-      if (seen.has(identity)) continue;
-      seen.add(identity);
-      const start = absolute(score, source);
-      const activeUpper = upper.filter((event) => absolute(score, event.at) - start < duration);
-      const evaluated = transpositions.flatMap(({ steps, semitones }) => {
-        const pitches = activeUpper.map(({ note }) => transpose(note, steps, semitones));
-        if (pitches.some((pitch) => !pitch)) return [];
-        const attacks = activeUpper.map((event, index) => ({ ...event, note: pitches[index]! }));
-        const result = compare(score, bass, attacks, duration);
-        if (result.compared < minimumAttacks || (steps && (result.crossing || result.quality < 0.5))) return [];
-        const quality = result.quality - Math.abs(semitones) * 0.009;
-        return [{ source, target, role: 'soprano' as const, consonances: result.consonances, coincident: result.coincident,
-          attacks, duration, transport: relabel(upper[0].note, attacks[0].note), quality }];
-      }).sort((left, right) => right.quality - left.quality);
-      const literal = evaluated.find((fit) => fit.transport === 'sin transporte');
-      const moved = evaluated.filter((fit) => fit !== literal).slice(0, 2);
-      if (literal) fits.push(literal);
-      fits.push(...moved);
+  const initialBass = continuous.find(({ role }) => role === 'bass');
+  if (initialBass && initialBass.attacks.length >= minimumAttacks) {
+    const source = initialBass.attacks[0].at;
+    const start = absolute(score, source);
+    const pulse = score.measures[source.measure].pulse ?? score.unitsPerQuarter;
+    const phase = metricPhase(score, source, pulse);
+    const writtenBass = tracks.get('bass') ?? [];
+    for (const phrase of continuous.filter(({ role }) => role === 'soprano')) {
+      for (let index = 0; index < phrase.attacks.length; index++) {
+        const target = phrase.attacks[index].at;
+        const time = absolute(score, target);
+        const targetPulse = score.measures[target.measure].pulse ?? score.unitsPerQuarter;
+        if (time < initialBass.end || pulse !== targetPulse || phase !== metricPhase(score, target, targetPulse)) continue;
+        const nextBass = writtenBass.find((event) => absolute(score, event.at) + event.duration > time);
+        const available = Math.min(phrase.end, nextBass ? absolute(score, nextBass.at) : Infinity) - time;
+        const duration = Math.min(initialBass.end - start, available);
+        if (duration <= 0) continue;
+        // Keep only complete notes from the opening, including its written accidentals.
+        const attacks = initialBass.attacks.filter((event) => absolute(score, event.at) - start + event.duration <= duration);
+        if (attacks.length < minimumAttacks) continue;
+        const last = attacks.at(-1)!;
+        const exactDuration = absolute(score, last.at) - start + last.duration;
+        const upper = phrase.attacks.slice(index);
+        const result = compare(score, attacks, upper, exactDuration);
+        if (result.compared < minimumAttacks || result.crossing || result.quality < 0.4) continue;
+        fits.push({ source, target, role: 'bass', consonances: result.consonances, coincident: result.coincident,
+          attacks, duration: exactDuration, quality: result.quality });
+      }
     }
   }
-  fits.sort((left, right) => right.duration - left.duration || right.quality - left.quality);
+  fits.sort((left, right) => (right.duration * right.quality) - (left.duration * left.quality)
+    || right.duration - left.duration || absolute(score, left.target) - absolute(score, right.target));
   recurrences.sort((left, right) => absolute(score, left.at) - absolute(score, right.at));
   return { model: { at: model.attacks[0].at, role: model.role }, recurrences, fits };
 }

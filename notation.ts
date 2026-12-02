@@ -141,9 +141,25 @@ function appendSupplement(partList: Element, score: Score, title: string, clef: 
     const writtenAccidentals = new Map<string, number>();
     for (const { at, notes, duration, label, beams, tieIn, tieOut } of byMeasure.get(index) ?? []) {
       if (at.tick > cursor) {
-        const forward = xmlNode(document, 'forward');
-        forward.append(xmlNode(document, 'duration', at.tick - cursor));
-        measure.append(forward);
+        // Verovio converts a forward to a single notated space. Break composite
+        // gaps into exact values so a gap such as a negra and a semicorchea
+        // cannot be rounded down to the negra by the importer.
+        let remaining = at.tick - cursor;
+        const unit = score.unitsPerQuarter;
+        for (const fraction of [4, 2, 1, .5, .25, .125]) {
+          const value = unit * fraction;
+          while (value <= remaining) {
+            const forward = xmlNode(document, 'forward');
+            forward.append(xmlNode(document, 'duration', value));
+            measure.append(forward);
+            remaining -= value;
+          }
+        }
+        if (remaining) {
+          const forward = xmlNode(document, 'forward');
+          forward.append(xmlNode(document, 'duration', remaining));
+          measure.append(forward);
+        }
       }
       if (label) measure.append(direction(measure, label, 0, color));
       const shape = noteType(duration / score.unitsPerQuarter);
@@ -269,7 +285,7 @@ function edition(xml: string, score: Score, analysis: PromptAnalysis, assignment
     const [partId, staff] = role && assignment[role] ? JSON.parse(assignment[role]) as [string, string, string] : [];
     const part = Math.max(0, parts.findIndex((entry) => entry.getAttribute('id') === partId));
     const target = locations[part][at.measure];
-    const node = direction(target.measure, label, Math.round(at.tick * target.divisions / score.unitsPerQuarter), color, staff);
+    const node = direction(target.measure, label, at.tick * target.divisions / score.unitsPerQuarter, color, staff);
     const firstEvent = Array.from(target.measure.children).find((element) =>
       ['note', 'backup', 'forward', 'direction', 'harmony'].includes(element.localName));
     target.measure.insertBefore(node, firstEvent ?? null);
@@ -279,11 +295,11 @@ function edition(xml: string, score: Score, analysis: PromptAnalysis, assignment
   analysis.enharmony.forEach(({ at, role, label }) => addMark(at, label, green, role));
   addMark(analysis.model.at, 'Motivo inicial', purple, analysis.model.role);
   for (const entry of analysis.recurrences) {
-    addMark(entry.at, `Posible reexposición · ${entry.length} ataques`, purple, entry.role);
+    addMark(entry.at, `Recurrencia melódica · ${entry.length} ataques`, purple, entry.role);
   }
   if (match) {
-    if (absolute(score, match.source) !== absolute(score, analysis.model.at)) addMark(match.source, 'Tiple de referencia', purple, 'soprano');
-    addMark(match.target, 'Lugar de encaje', purple, 'bass');
+    if (absolute(score, match.source) !== absolute(score, analysis.model.at)) addMark(match.source, 'Bajo inicial', purple, 'bass');
+    addMark(match.target, 'Posible reexposición', purple, 'soprano');
   }
   let partList = child(root, 'part-list');
   if (!partList) {
@@ -298,7 +314,7 @@ function edition(xml: string, score: Score, analysis: PromptAnalysis, assignment
   }
   if (match) {
     const projected = projectedEvents(score, match, assignment);
-    if (projected.length) appendSupplement(partList, score, `Encaje · ${roleName[match.role]}`, match.role === 'bass' ? 'F' : 'G', projected, purple);
+    if (projected.length) appendSupplement(partList, score, 'Bajo inicial · reexposición', 'F', projected, purple);
   }
   if (showChords) appendSupplement(partList, score, 'Acordes posibles', 'F', chordEvents(score, analysis, alternative), blue);
   return new XMLSerializer().serializeToString(document);
@@ -323,11 +339,11 @@ export function renderNotation(container: HTMLElement, xml: string, score: Score
   assignment: Record<Role, string>, toggle: HTMLButtonElement) {
   const matchPicker = document.createElement('select');
   const matchLabel = document.createElement('label');
-  matchLabel.textContent = 'Prueba de encaje del tiple sobre el bajo';
+  matchLabel.textContent = 'Posible reexposición del bajo inicial';
   matchLabel.append(matchPicker);
   matchPicker.add(new Option('Sin superposición', ''));
   analysis.matches.forEach((match, index) => matchPicker.add(new Option(
-    `${location(score, match.source)} → ${location(score, match.target)} · ${match.transport} · ${Number((match.duration / score.unitsPerQuarter).toFixed(2))} negras`, String(index))));
+    `${location(score, match.source)} → ${location(score, match.target)} · ${Number((match.duration / score.unitsPerQuarter).toFixed(2))} negras`, String(index))));
   matchLabel.hidden = !analysis.matches.length;
   if (analysis.matches.length) matchPicker.value = '0';
   const alternatives = document.createElement('select');
@@ -363,7 +379,7 @@ export function renderNotation(container: HTMLElement, xml: string, score: Score
     const request = ++engraving;
     const match = matchPicker.value === '' ? undefined : analysis.matches[Number(matchPicker.value)];
     caption.textContent = match
-      ? `Tiple en morado · ${match.transport} · ${Number((match.duration / score.unitsPerQuarter).toFixed(2))} negras de encaje.${match.coincident ? ` ${match.consonances} de ${match.coincident} ataques coincidentes son consonantes.` : ''}`
+      ? `Bajo inicial en morado · ${Number((match.duration / score.unitsPerQuarter).toFixed(2))} negras de encaje.${match.coincident ? ` ${match.consonances} de ${match.coincident} ataques coincidentes son consonantes.` : ''}`
       : analysis.matches.length ? '' : 'No se ha localizado una superposición candidata.';
     status.textContent = 'Preparando la partitura…';
     try {

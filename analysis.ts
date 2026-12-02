@@ -103,7 +103,7 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
   const themes = thematic.recurrences.map(({ at: entry, end, role, length, transport }) =>
     `${at(entry)} → ${at(end)} · ${roleLabel[role]} · ${length} ataques del motivo inicial · ${transport}.`);
   const exchanges = thematic.fits.map((fit) =>
-    `${at(fit.source)} ↔ ${at(fit.target)} · tiple ${fit.transport} sobre el bajo, durante ${Number((fit.duration / score.unitsPerQuarter).toFixed(2))} negras · ${fit.consonances} de ${fit.coincident} ataques coincidentes consonantes.`);
+    `${at(fit.source)} ↔ ${at(fit.target)} · bajo inicial bajo el tiple dado, durante ${Number((fit.duration / score.unitsPerQuarter).toFixed(2))} negras · ${fit.consonances} de ${fit.coincident} ataques coincidentes consonantes.`);
   const harmony = [`Tonalidad inicial seleccionada · ${tonalKeyLabel(initialKey)}.`];
   const tonalities: PromptAnalysis['tonalities'] = [{ at: { measure: 0, tick: 0 }, label: tonalKeyLabel(initialKey) }];
   const harmonicAnalysis = analyzeHarmony(score, phrases, (position) => keyAt(position) ?? initialKey);
@@ -136,9 +136,9 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
   const section = (heading: string, lines: string[], empty: string) => [heading, ...(lines.length ? lines : [empty])].join('\n');
   const report = [
     section('Forma · tramos delimitados por silencios, calderones o barras', form, ''),
-    section('Reexposición del motivo inicial', [`Modelo · ${at(thematic.model.at)} · ${roleLabel[thematic.model.role]}.`,
+    section('Recurrencias melódicas del motivo inicial', [`Modelo · ${at(thematic.model.at)} · ${roleLabel[thematic.model.role]}.`,
       ...(themes.length ? themes : ['No se encontró una recurrencia melódico-rítmica de al menos tres ataques.'])], ''),
-    section('Pruebas de encaje entre tiple y bajo', exchanges, 'No se encontró un tramo complementario para superponer.'),
+    section('Posible reexposición del bajo inicial', exchanges, 'No se encontró un encaje suficiente bajo el tiple dado.'),
     section('Tonalidades y cadencias', harmony, ''),
     ...(harmonicAnalysis.chromaticReport.length ? [section('Alteraciones y función armónica', harmonicAnalysis.chromaticReport, '')] : []),
     ...(enharmony.report.length ? [section('Apoyaturas e indicios de enarmonía', enharmony.report, '')] : []),

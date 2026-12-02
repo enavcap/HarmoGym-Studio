@@ -14,13 +14,13 @@ const meter = '<attributes><divisions>2</divisions><time><beats>4</beats><beat-t
 describe('Studio · enunciado MusicXML', () => {
   it('localiza el relevo, el encaje y el gesto cadencial por compás y pulso', () => {
     const score = parseMusicXML(xml(
-      part('T', [meter + [...'EFDE'].map((letter) => note(letter, 4)).join(''), rest(8)]),
-      part('B', [meter + rest(8), [...'CDGC'].map((letter) => note(letter, 3)).join('')]),
+      part('T', [meter + rest(8), [...'EFDE'].map((letter) => note(letter, 4)).join('')]),
+      part('B', [meter + [...'CDGC'].map((letter) => note(letter, 3)).join(''), rest(8)]),
     ));
     const report = analyzePrompt(score, { soprano: score.lines[0].id, bass: score.lines[1].id }, 'major:C');
     expect(report).toContain('c. 1, pulso 1 ↔ c. 2, pulso 1');
     expect(report).toContain('4 de 4 ataques coincidentes');
-    expect(report).toContain('c. 2, pulso 3 → c. 2, pulso 4');
+    expect(report).toContain('c. 1, pulso 3 → c. 1, pulso 4');
   });
 
   it('mantiene la lectura por negras y omite la corchea de paso', () => {
@@ -82,20 +82,19 @@ describe('Studio · enunciado MusicXML', () => {
     });
   });
 
-  it('prueba el tiple transportado sobre todo el bajo del motivo inicial', () => {
+  it('encuentra el bajo inicial intacto dentro del tiple dado y descarta desfases de semicorchea', () => {
     const notes = (letters: string, octave: number) => [...letters].map((letter) => note(letter, octave)).join('');
     const score = parseMusicXML(xml(
-      part('B', [meter + notes('CDED', 3), rest(8)]),
-      part('T', [meter + rest(8), notes('CDED', 4)]),
+      part('B', [meter + notes('CDED', 3), rest(8), rest(8)]),
+      part('T', [meter + rest(8), note('D', 4) + note('F', 4) + note('E', 4) + note('A', 4), notes('GFCE', 4)]),
     ));
     const analysis = analyzeScore(score, { bass: score.lines[0].id, soprano: score.lines[1].id }, 'major:C');
-    expect(analysis.recurrences[0]).toMatchObject({ role: 'soprano', length: 4, transport: 'octava justa ascendente' });
     expect(analysis.matches[0]).toMatchObject({
-      source: { measure: 1, tick: 0 }, target: { measure: 0, tick: 0 }, role: 'soprano',
+      source: { measure: 0, tick: 0 }, target: { measure: 1, tick: 16 }, role: 'bass',
       duration: 32, consonances: 4,
     });
-    expect(analysis.matches[0].transport).not.toBe('sin transporte');
-    expect(analysis.matches[0].attacks[0].note.letter).not.toBe('C');
+    expect(analysis.matches[0].attacks.map(({ note }) => note.letter).join('')).toBe('CDED');
+    expect(analysis.matches.every(({ target }) => target.tick % score.unitsPerQuarter === 0)).toBe(true);
   });
 
   it('mantiene la apoyatura fuera de la métrica y vincula su enarmonía con la armadura siguiente', () => {

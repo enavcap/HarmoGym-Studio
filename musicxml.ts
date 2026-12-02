@@ -15,6 +15,8 @@ interface Measure {
   label: string;
   pulse: number | null;
   length: number;
+  nominalLength: number;
+  pickup: boolean;
 }
 export interface GraceNote { at: Position; note: MusicalNote; slash: boolean }
 export interface VoiceLine { id: string; label: string; events: ScoreEvent[]; graceNotes?: GraceNote[] }
@@ -165,7 +167,7 @@ export function parseMusicXML(xml: string): Score {
         line.events.push({ ...(beams.length ? { beams } : {}), at: { measure: index, tick: start }, duration: length, note, tieIn: ties.includes('stop') || ties.includes('continue'), tieOut: ties.includes('start') || ties.includes('continue'), fermata: Boolean(notations && child(notations, 'fermata')) });
       }
       const length = furthest || nominalLength;
-      if (!knownMeasure) score.measures.push({ label, pulse, length });
+      if (!knownMeasure) score.measures.push({ label, pulse, length, nominalLength, pickup: measure.getAttribute('implicit') === 'yes' });
       else {
         if (meterChanged && knownMeasure.pulse !== pulse) {
           knownMeasure.pulse = null;
@@ -192,11 +194,18 @@ export function absolute(score: Score, position: Position): number {
   return score.offsets[position.measure] + position.tick;
 }
 
+export function metricPhase(score: Score, { measure, tick }: Position, unit = score.measures[measure].pulse ?? score.unitsPerQuarter): number {
+  const info = score.measures[measure];
+  const leadIn = info.pickup && info.nominalLength > info.length ? info.nominalLength - info.length : 0;
+  return (tick + leadIn) % unit;
+}
+
 export function location(score: Score, position: Position): string {
   const measure = score.measures[position.measure];
   const unit = measure.pulse ?? score.unitsPerQuarter;
-  const fraction = position.tick % unit;
+  const fraction = metricPhase(score, position, unit);
   const divisor = gcd(fraction, unit);
-  const whole = Math.floor(position.tick / unit) + 1;
+  const capacity = measure.pickup && measure.nominalLength > measure.length ? measure.nominalLength - measure.length : 0;
+  const whole = Math.floor((position.tick + capacity) / unit) + 1;
   return `c. ${measure.label}, ${measure.pulse ? 'pulso' : 'negra'} ${whole}${fraction ? ` + ${fraction / divisor}/${unit / divisor}` : ''}`;
 }

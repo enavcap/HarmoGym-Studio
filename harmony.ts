@@ -4,7 +4,7 @@ import { listTonalChordDefinitions } from '@/core/music/tonality/tonalChordDefin
 import { ALL_TONAL_KEYS, buildTonalChord, tonalKeyLabel } from '@/core/music/tonality/tonalTriadGenerator';
 import type { TonalChord } from '@/core/music/tonality/types';
 import { keySignatureAccidentalFor } from '@/modules/intervals/keySignature';
-import { absolute, location, type Position, type Score, type ScoreEvent } from './musicxml';
+import { absolute, location, metricPhase, type Position, type Score, type ScoreEvent } from './musicxml';
 
 type Role = 'bass' | 'soprano';
 type Pitch = NonNullable<ScoreEvent['note']>;
@@ -95,9 +95,12 @@ function cadences(score: Score, lines: Line[], sounds: Sound[], keyAt: (at: Posi
         const local = key.id !== reference.id;
         const knownMode = library(reference).find((chord) => !chord.targetDegree && chord.size === 'triad' && sameSpelling(chord.tones[0], key.tonic))?.quality;
         const actualThird = coincidentAfter && chords.find((chord) => chord.degree === 1 && chord.size === 'triad' && !chord.targetDegree)?.tones[1];
-        const modeFits = Boolean(actualThird && sameSpelling(actualThird, coincidentAfter!.note)) || knownMode === key.mode;
+        const thirdAtArrival = Boolean(actualThird && sameSpelling(actualThird, coincidentAfter!.note));
+        const modeFits = thirdAtArrival || knownMode === key.mode;
         const chromatic = outOfKey(before.note, reference) || Boolean(coincidentBefore && outOfKey(coincidentBefore.note, reference));
-        if (local ? !(modeFits && ((supported && (closing || chromatic)) || (closing && leadingGesture && chromatic))) : !(closing || supported)) continue;
+        const modalChange = thirdAtArrival && Boolean(coincidentAfter && outOfKey(coincidentAfter.note, reference));
+        if (local ? !(modeFits && ((supported && (closing || chromatic || modalChange))
+          || (bassGesture && modalChange) || (closing && leadingGesture && chromatic))) : !(closing || supported)) continue;
         // A tonal arrival already covered by an explicitly written key is a cadence in that key.
         evidence.push({ key, from, to, at: arrival.at, local });
       }
@@ -117,10 +120,9 @@ function lowerBound(sounds: Sound[], time: number) {
   return low;
 }
 
-function sustainedKeys(score: Score, evidence: Cadence[], sounds: Sound[], keyAt: (at: Position) => Key) {
+function sustainedKeys(score: Score, evidence: Cadence[], sounds: Sound[], keyAt: (at: Position) => Key, library: ReturnType<typeof chordLibrary>) {
   const quarter = score.unitsPerQuarter;
   const results: Modulation[] = [];
-  const byTime = Map.groupBy(sounds, ({ time }) => time);
   for (const [index, entry] of evidence.entries()) {
     if (!entry.local || results.some(({ key, from, until }) => key.id === entry.key.id && entry.from >= from && entry.from < until)) continue;
     const reference = keyAt(entry.at);
@@ -133,9 +135,17 @@ function sustainedKeys(score: Score, evidence: Cadence[], sounds: Sound[], keyAt
     const repeated = later.some(({ key, from, to }) => key.id === entry.key.id && to > entry.to && from >= entry.to && to < proofLimit);
     const retained = continuation.filter((sound) => !sound.ornament && outOfKey(sound.note, reference) && !outOfKey(sound.note, entry.key));
     const independent = new Set(retained.map(({ time }) => time));
-    const harmonicSupport = retained.some(({ time }) => (byTime.get(time)?.length ?? 0) > 1);
+    const probes = Map.groupBy(continuation.filter(({ ornament }) => !ornament), ({ time }) => time);
+    const referenceChords = library(reference).filter(({ targetDegree }) => !targetDegree);
+    const localChords = library(entry.key).filter(({ targetDegree }) => !targetDegree);
+    const fits = (chords: TonalChord[], notes: Sound[]) => chords.some(({ tones }) =>
+      notes.every(({ note }) => tones.some((tone) => sameSpelling(tone, note))));
+    const distinctive = [...probes.values()].filter((notes) => notes.length > 1
+      && fits(localChords, notes) && !fits(referenceChords, notes));
     const end = continuation.at(-1)?.time ?? entry.to;
-    const persists = end - entry.to >= 2 * quarter && (repeated || independent.size >= (harmonicSupport ? 2 : 3));
+    const persists = (repeated && end - entry.to >= quarter)
+      || (end - entry.to >= 2 * quarter && independent.size >= 3)
+      || (end - entry.to >= quarter && independent.size >= 1 && distinctive.length >= 1);
     if (!persists) continue;
     const lastSupport = Math.max(entry.to, ...independent, ...(repeated ? later.filter(({ key, to }) => key.id === entry.key.id && to < proofLimit).map(({ to }) => to) : []));
     let contradiction: number | undefined;
@@ -153,7 +163,7 @@ function sustainedKeys(score: Score, evidence: Cadence[], sounds: Sound[], keyAt
       }
     }
     results.push({ key: entry.key, from: entry.from, arrival: entry.to, until: contradiction ?? until,
-      evidence: repeated ? 'repite el cierre en la nueva tónica' : 'mantiene las alteraciones propias de la nueva tonalidad' });
+      evidence: repeated ? 'repite el cierre en la nueva tónica' : distinctive.length ? 'la continuación contiene sonoridades propias de la nueva tonalidad' : 'mantiene las alteraciones propias de la nueva tonalidad' });
   }
   return results;
 }
@@ -246,7 +256,7 @@ export function analyzeHarmony(score: Score, lines: Line[], keyAt: (at: Position
       const pulse = score.measures[measure].pulse;
       const steps = pulse && pulse % quarter ? [quarter, pulse] : [quarter];
       for (const step of steps) {
-        for (let point = Math.ceil(tick / step) * step; point < Math.min(length, 128 * quarter); point += step) checkpoints.add(offset + point);
+        for (let point = tick + ((step - metricPhase(score, { measure, tick }, step)) % step); point < Math.min(length, 128 * quarter); point += step) checkpoints.add(offset + point);
       }
     }
   };
@@ -254,7 +264,7 @@ export function analyzeHarmony(score: Score, lines: Line[], keyAt: (at: Position
   const positions = [...checkpoints].sort((a, b) => a - b);
   const chords: HarmonicPoint[] = [];
   const tonalities: { at: Position; label: string }[] = [];
-  const modulations = sustainedKeys(score, cadential, sounds, keyAt);
+  const modulations = sustainedKeys(score, cadential, sounds, keyAt, library);
   const contextualChanges = modulations.sort((left, right) => left.from - right.from);
   const chromaticReport: string[] = [];
   const linesOfReport = cadential.map(({ from, to, at, key, local }) => {
@@ -308,8 +318,8 @@ export function analyzeHarmony(score: Score, lines: Line[], keyAt: (at: Position
     const key = modulation?.key ?? keyAt(at);
     if (time - previousAt > quarter * 2 || lastKey !== key.id) previous = undefined;
     const pulse = score.measures[at.measure].pulse;
-    const onGrid = at.tick % quarter === 0 || (pulse != null && at.tick % pulse === 0);
-    const atEighth = at.tick % (quarter / 2) === 0;
+    const onGrid = metricPhase(score, at, quarter) === 0 || (pulse != null && metricPhase(score, at, pulse) === 0);
+    const atEighth = metricPhase(score, at, quarter / 2) === 0;
     const bassAttack = attacks.find(({ role }) => role === 'bass');
     const supportsSubdivision = (bassAttack && !bassAttack.ornament) || attacks.filter((sound) => !sound.ornament).length > 1
       || attacks.some((sound) => !sound.ornament && (outOfKey(sound.note, key)
