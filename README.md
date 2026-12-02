@@ -1,3 +1,21 @@
 # HarmoGym Studio
 
-Análisis textual de enunciados de bajo-tiple en MusicXML.
+Analiza el **enunciado** del bajo-tiple en MusicXML sin comprimir. Selecciona las líneas dadas y la tonalidad inicial. Studio genera un informe textual con compases y pulsos. Se ejecuta en el navegador y lee los archivos localmente.
+
+## Desarrollo
+
+El motor de HarmoGym se incorpora como submódulo fijado a una revisión. Para descargarlo se necesita acceso al repositorio privado `enavcap/HarmoGym` y autenticación de GitHub configurada en Git. Después de clonar Studio, ejecuta:
+
+```sh
+git submodule update --init
+npm ci
+npm test
+npm run dev
+npm run build
+```
+
+La compilación queda en `dist/`. Incluye partes del motor necesarias para el análisis en el navegador. Conserva el acceso restringido a ese directorio al compartir una compilación mientras el motor siga siendo privado.
+
+La forma se aproxima a partir de tramos separados por pausas, calderones y barras dobles. La comprobación de reexposición superpone el inicio de tramos complementarios y compara los ataques coincidentes. El análisis temático busca coincidencias interválicas y rítmicas en motivos iniciales de cuatro ataques. El análisis armónico comunica tríadas posibles en puntos de inicio y cierre, indicios cadenciales, contextos de tonalidad escritos y cromatismos. El núcleo tonal es el de HarmoGym.
+
+Los cinco ejemplos de Barrio realizados por Larrinoa orientan los criterios de aceptación. Esta primera versión se prueba con casos mínimos de software. Queda por cotejar el análisis con las realizaciones originales en MusicXML. [El arte del bajo tiple (I)](https://contrapuntopasoapaso.wordpress.com/2021/02/24/el-arte-del-bajo-tiple-i/)

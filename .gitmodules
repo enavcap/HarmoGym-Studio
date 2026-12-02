@@ -1,0 +1,3 @@
+[submodule "vendor/harmogym"]
+	path = vendor/harmogym
+	url = https://github.com/enavcap/HarmoGym.git
