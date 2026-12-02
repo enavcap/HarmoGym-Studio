@@ -1,5 +1,3 @@
-import { analyzeSlot } from '@/core/harmony/analysis';
-import { noteName } from '@/core/music/noteLabels';
 import { analyzeHarmony, type HarmonicPoint } from './harmony';
 import { analyzeEnharmony, type EnharmonicMark } from './enharmony';
 import { analyzeForm, type Fit, type Phrase, type Recurrence } from './form';
@@ -133,13 +131,7 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
         if (bassGesture || upperGesture) harmony.push(`${at(previous.at)} → ${at(last.at)} · ${roleLabel[phrase.role]} ${previousDegree}–${degree}. Gesto compatible con cierre en ${tonalKeyLabel(lastKey)}. La cadencia requiere confirmar las demás voces.`);
       }
     }
-    for (const event of phrase.attacks) {
-      const key = keyAt(event.at);
-      if (!key || event.note.accidental === keySignatureAccidentalFor(event.note.letter, key.keySignature)) continue;
-      const slot = analyzeSlot({ voices: { [phrase.role]: event.note } }, key, 0);
-      if (slot.voices[phrase.role]?.isLeadingTone && key.mode === 'minor') continue;
-      harmony.push(`${at(event.at)} · ${roleLabel[phrase.role]} · ${noteName(event.note.letter, event.note.accidental)} queda fuera de la armadura de referencia. Puede señalar tonicización, modulación o cromatismo melódico.`);
-    }
+
   }
   const section = (heading: string, lines: string[], empty: string) => [heading, ...(lines.length ? lines : [empty])].join('\n');
   const report = [
@@ -148,6 +140,7 @@ export function analyzeScore(score: Score, assignment: Partial<Record<Role, stri
       ...(themes.length ? themes : ['No se encontró una recurrencia melódico-rítmica de al menos tres ataques.'])], ''),
     section('Pruebas de encaje entre tiple y bajo', exchanges, 'No se encontró un tramo complementario para superponer.'),
     section('Tonalidades y cadencias', harmony, ''),
+    ...(harmonicAnalysis.chromaticReport.length ? [section('Alteraciones y función armónica', harmonicAnalysis.chromaticReport, '')] : []),
     ...(enharmony.report.length ? [section('Apoyaturas e indicios de enarmonía', enharmony.report, '')] : []),
     section('Lectura armónica por negra y subdivisiones', harmonicAnalysis.linesOfReport, 'Sin puntos armónicos interpretables.'),
     ...(score.warnings.length ? [section('Observaciones de importación', score.warnings, '')] : []),

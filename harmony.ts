@@ -1,3 +1,4 @@
+import { noteName } from '@/core/music/noteLabels';
 import { intervalBetween } from '@/core/harmony/pitch';
 import { listTonalChordDefinitions } from '@/core/music/tonality/tonalChordDefinitions';
 import { ALL_TONAL_KEYS, buildTonalChord, tonalKeyLabel } from '@/core/music/tonality/tonalTriadGenerator';
@@ -10,7 +11,8 @@ type Pitch = NonNullable<ScoreEvent['note']>;
 type Key = typeof ALL_TONAL_KEYS[number];
 type Pitched = ScoreEvent & { note: Pitch };
 interface Line { role: Role; attacks: Pitched[] }
-interface Sound { role: Role; note: Pitch; time: number; ornamental: boolean; end: number }
+interface Sound { role: Role; note: Pitch; time: number; ornament?: 'paso' | 'bordadura' | 'apoyatura'; end: number; next?: Pitch }
+interface Modulation { key: Key; from: number; arrival: number; until: number; evidence: string }
 export interface HarmonicPoint { at: Position; role: Role; options: { label: string; notes: Pitch[] }[] }
 interface Cadence { key: Key; from: number; to: number; at: Position; local: boolean }
 const sameSpelling = (a: Pick<Pitch, 'letter' | 'accidental'>, b: Pick<Pitch, 'letter' | 'accidental'>) =>
@@ -23,15 +25,18 @@ function sonorities(lines: Line[], score: Score) {
     for (const [index, event] of attacks.entries()) {
       const time = absolute(score, event.at);
       const before = attacks[index - 1], after = attacks[index + 1];
-      let ornamental = false;
-      if (before && after && event.duration <= score.unitsPerQuarter / 2
+      let ornament: Sound['ornament'];
+      if (before && after && event.duration <= score.unitsPerQuarter
         && absolute(score, before.at) + before.duration === time && time + event.duration === absolute(score, after.at)) {
         const into = intervalBetween(before.note, event.note), out = intervalBetween(event.note, after.note);
-        ornamental = Math.abs(into.steps) === 1 && Math.abs(out.steps) === 1
-          && Math.abs(into.semitones) <= 2 && Math.abs(out.semitones) <= 2
-          && (into.steps === out.steps || sameSpelling(before.note, after.note));
+        const step = (move: ReturnType<typeof intervalBetween>) =>
+          Math.abs(move.steps) <= 1 && Math.abs(move.semitones) >= 1 && Math.abs(move.semitones) <= 2;
+        if (step(into) && step(out)) {
+          if (sameSpelling(before.note, after.note)) ornament = 'bordadura';
+          else if (Math.sign(into.semitones) === Math.sign(out.semitones)) ornament = 'paso';
+        } else if (Math.abs(into.steps) > 1 && step(out) && event.duration <= score.unitsPerQuarter / 2) ornament = 'apoyatura';
       }
-      sounds.push({ note: event.note, role, time, ornamental, end: time + event.duration });
+      sounds.push({ note: event.note, role, time, ornament, end: time + event.duration, next: after?.note });
     }
   }
   return sounds.sort((left, right) => left.time - right.time);
@@ -102,18 +107,90 @@ function cadences(score: Score, lines: Line[], sounds: Sound[], keyAt: (at: Posi
     .sort((left, right) => left.to - right.to);
 }
 
-function rank(chords: TonalChord[], active: Sound[], following: Sound[], key: Key, previous?: TonalChord, cadenceDegree?: number) {
+function lowerBound(sounds: Sound[], time: number) {
+  let low = 0, high = sounds.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (sounds[middle].time < time) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function sustainedKeys(score: Score, evidence: Cadence[], sounds: Sound[], keyAt: (at: Position) => Key) {
+  const quarter = score.unitsPerQuarter;
+  const results: Modulation[] = [];
+  const byTime = Map.groupBy(sounds, ({ time }) => time);
+  for (const [index, entry] of evidence.entries()) {
+    if (!entry.local || results.some(({ key, from, until }) => key.id === entry.key.id && entry.from >= from && entry.from < until)) continue;
+    const reference = keyAt(entry.at);
+    const later = evidence.slice(index + 1);
+    const rival = later.find(({ key, from }) => key.id !== entry.key.id && from >= entry.to + quarter);
+    const written = score.keys.find(({ at }) => absolute(score, at) > entry.to && keyAt(at).id !== reference.id);
+    const until = Math.min(rival?.from ?? Infinity, written ? absolute(score, written.at) : Infinity);
+    const proofLimit = Math.min(until, entry.to + 16 * quarter);
+    const continuation = sounds.slice(lowerBound(sounds, entry.to + 1), lowerBound(sounds, proofLimit));
+    const repeated = later.some(({ key, from, to }) => key.id === entry.key.id && to > entry.to && from >= entry.to && to < proofLimit);
+    const retained = continuation.filter((sound) => !sound.ornament && outOfKey(sound.note, reference) && !outOfKey(sound.note, entry.key));
+    const independent = new Set(retained.map(({ time }) => time));
+    const harmonicSupport = retained.some(({ time }) => (byTime.get(time)?.length ?? 0) > 1);
+    const end = continuation.at(-1)?.time ?? entry.to;
+    const persists = end - entry.to >= 2 * quarter && (repeated || independent.size >= (harmonicSupport ? 2 : 3));
+    if (!persists) continue;
+    const lastSupport = Math.max(entry.to, ...independent, ...(repeated ? later.filter(({ key, to }) => key.id === entry.key.id && to < proofLimit).map(({ to }) => to) : []));
+    let contradiction: number | undefined;
+    let previousContradiction: number | undefined;
+    for (let cursor = lowerBound(sounds, lastSupport + 1); cursor < sounds.length && sounds[cursor].time < until; cursor++) {
+      const sound = sounds[cursor];
+      if (sound.ornament) continue;
+      if (!outOfKey(sound.note, entry.key) && outOfKey(sound.note, reference)) previousContradiction = undefined;
+      if (!outOfKey(sound.note, reference) && outOfKey(sound.note, entry.key)) {
+        if (previousContradiction !== undefined && sound.time > previousContradiction && sound.time - previousContradiction <= 4 * quarter) {
+          contradiction = previousContradiction;
+          break;
+        }
+        previousContradiction = sound.time;
+      }
+    }
+    results.push({ key: entry.key, from: entry.from, arrival: entry.to, until: contradiction ?? until,
+      evidence: repeated ? 'repite el cierre en la nueva tónica' : 'mantiene las alteraciones propias de la nueva tonalidad' });
+  }
+  return results;
+}
+
+function nextHarmony(sounds: Sound[], active: Sound[], index: number, time: number, quarter: number) {
+  // Ornamented attacks do not hide the next structural sonority.
+  let start = index;
+  while (start < sounds.length && sounds[start].time <= time + 2 * quarter) {
+    const nextTime = sounds[start].time;
+    let end = start + 1;
+    while (sounds[end]?.time === nextTime) end++;
+    const attacks = sounds.slice(start, end).filter((event) => !event.ornament);
+    if (attacks.length) {
+      const held = active.filter((event) => event.end > nextTime && !attacks.some(({ role }) => role === event.role));
+      return [...held, ...attacks];
+    }
+    start = end;
+  }
+  return [];
+}
+
+function rank(chords: TonalChord[], active: Sound[], following: Sound[], key: Key, previous?: TonalChord, cadenceDegree?: number, nextCadence = false) {
   const bass = active.find((sound) => sound.role === 'bass');
+  const continues = (chord: TonalChord) => following.some(({ note }) => chord.tones.some((tone) => sameSpelling(tone, note)))
+    && following.every(({ note, ornament }) => ornament || chord.tones.some((tone) => sameSpelling(tone, note)));
   return chords.flatMap((chord) => {
     const matching = active.map(({ note }) => chord.tones.find((tone) => sameSpelling(tone, note)));
-    const unexplained = active.filter((sound, index) => !matching[index] && !sound.ornamental);
+    const unexplained = active.filter((sound, index) => !matching[index] && !sound.ornament);
     if (unexplained.length || !matching.some(Boolean)) return [];
     if (chord.targetDegree) {
       const target = chords.find((candidate) => candidate.degree === chord.targetDegree && candidate.size === 'triad' && !candidate.targetDegree);
-      const resolves = target && following.some((sound) => sameSpelling(sound.note, target.tones[0]));
+      const leading = chord.tones[1];
+      const leadingResolves = active.some(({ note, next }) => next && sameSpelling(note, leading) && target && sameSpelling(next, target.tones[0]));
+      const resolves = target && following.some((sound) => sameSpelling(sound.note, target.tones[0])) && continues(target);
       const distinctive = active.some(({ note }) => outOfKey(note, key) && chord.tones.some((tone) => sameSpelling(tone, note)))
         || (chord.size === 'seventh' && matching.some((tone) => tone?.role === 'seventh'));
-      if (!resolves || !distinctive) return [];
+      if (!resolves || !distinctive || (active.length === 1 && active[0].ornament && !leadingResolves)) return [];
     }
     const lowest = bass && chord.tones.findIndex((tone) => sameSpelling(tone, bass.note));
     const inversion = lowest && lowest > 0 ? lowest : 0;
@@ -124,6 +201,9 @@ function rank(chords: TonalChord[], active: Sound[], following: Sound[], key: Ke
       + (chord.romanLabel === previous?.romanLabel ? 0.75 : 0)
       + (previous?.degree === 5 && chord.degree === 1 ? 1.3 : 0)
       + (chord.degree === cadenceDegree && !chord.targetDegree ? 3 : 0)
+      + (chord.targetDegree && nextCadence ? 1.6 : 0)
+      + (chord.romanLabel === previous?.romanLabel && continues(chord) && active.some((sound, index) =>
+        !matching[index] && (sound.ornament === 'paso' || sound.ornament === 'bordadura')) ? 2 : 0)
       - (active.length - matching.filter(Boolean).length) * 1.4;
     return [{ chord, score, inversion }];
   }).sort((left, right) => right.score - left.score);
@@ -174,19 +254,43 @@ export function analyzeHarmony(score: Score, lines: Line[], keyAt: (at: Position
   const positions = [...checkpoints].sort((a, b) => a - b);
   const chords: HarmonicPoint[] = [];
   const tonalities: { at: Position; label: string }[] = [];
-  const linesOfReport = cadential.map(({ from, at, key, local }) => {
-    if (local) tonalities.push({ at, label: `${tonalKeyLabel(key)} · llegada posible` });
-    return `${location(score, atTime(from))} → ${location(score, at)} · ${local ? 'Tonicización o llegada local posible a' : 'Gesto cadencial compatible con'} ${tonalKeyLabel(key)}.`;
+  const modulations = sustainedKeys(score, cadential, sounds, keyAt);
+  const contextualChanges = modulations.sort((left, right) => left.from - right.from);
+  const chromaticReport: string[] = [];
+  const linesOfReport = cadential.map(({ from, to, at, key, local }) => {
+    const modulation = contextualChanges.find((entry) => entry.key.id === key.id && entry.arrival === to);
+    if (modulation) {
+      const start = atTime(modulation.from);
+      tonalities.push({ at: start, label: `${tonalKeyLabel(key)} · modulación probable` });
+      return `${location(score, start)} → ${location(score, at)} · Modulación probable a ${tonalKeyLabel(key)}: ${modulation.evidence}.`;
+    }
+    if (local) return `${location(score, atTime(from))} → ${location(score, at)} · Posible tonicización de ${tonalKeyLabel(key)}.`;
+    return `${location(score, atTime(from))} → ${location(score, at)} · Gesto cadencial compatible con ${tonalKeyLabel(key)}.`;
   });
+  const tonicizedRoot = (key: Key, arrived: Cadence | undefined) => arrived?.local
+    ? library(key).find((chord) => !chord.targetDegree && chord.size === 'triad'
+      && sameSpelling(chord.tones[0], arrived.key.tonic))?.degree : undefined;
+  const describeChromatic = (at: Position, attacks: Sound[], key: Key, chord: TonalChord | undefined, modulation: Modulation | undefined) => {
+    for (const sound of attacks) {
+      if (!outOfKey(sound.note, keyAt(at))) continue;
+      const tone = chord?.tones.find((candidate) => sameSpelling(candidate, sound.note));
+      if (tone?.isLeadingTone && key.mode === 'minor' && key.id === keyAt(at).id && !chord?.targetDegree) continue;
+      let explanation = 'Función cromática indeterminada con las voces dadas.';
+      if (tone && chord?.targetDegree) explanation = `Nota real de ${chord.romanLabel} en ${tonalKeyLabel(key)}; dominante secundaria con resolución en el acorde siguiente.`;
+      else if (tone && modulation) explanation = `Nota real en ${tonalKeyLabel(key)}; apoya la modulación probable.`;
+      else if (!tone && sound.ornament && chord) explanation = `Posible nota extraña de ${sound.ornament}; la lectura de ${chord.romanLabel} se mantiene.`;
+      const role = sound.role === 'bass' ? 'bajo' : 'tiple';
+      chromaticReport.push(`${location(score, at)} · ${role} · ${noteName(sound.note.letter, sound.note.accidental)}. ${explanation}`);
+    }
+  };
 
   let nextSound = 0;
   let active: Sound[] = [];
   let previous: TonalChord | undefined;
   let previousAt = -Infinity;
   let lastKey = '';
-  const localCadences = cadential.filter(({ local }) => local).sort((left, right) => left.from - right.from);
-  let nextLocal = 0;
-  let localContext: Cadence | undefined;
+  let nextModulation = 0;
+  let prevailing: Modulation | undefined;
   for (const time of positions) {
     const at = atTime(time);
     active = active.filter(({ end }) => end > time);
@@ -199,20 +303,24 @@ export function analyzeHarmony(score: Score, lines: Line[], keyAt: (at: Position
     if (!active.length) continue;
     const arrival = arrivals.get(time)?.[0], departure = departures.get(time)?.[0];
     const cadence = arrival ?? departure;
-    while (nextLocal < localCadences.length && localCadences[nextLocal].from <= time) localContext = localCadences[nextLocal++];
-    const reference = keyAt(at);
-    const key = cadence?.local ? cadence.key : localContext && time <= localContext.to ? localContext.key : reference;
+    while (nextModulation < contextualChanges.length && contextualChanges[nextModulation].from <= time) prevailing = contextualChanges[nextModulation++];
+    const modulation = prevailing && time < prevailing.until ? prevailing : undefined;
+    const key = modulation?.key ?? keyAt(at);
     if (time - previousAt > quarter * 2 || lastKey !== key.id) previous = undefined;
     const pulse = score.measures[at.measure].pulse;
     const onGrid = at.tick % quarter === 0 || (pulse != null && at.tick % pulse === 0);
     const atEighth = at.tick % (quarter / 2) === 0;
     const bassAttack = attacks.find(({ role }) => role === 'bass');
-    const supportsSubdivision = (bassAttack && !bassAttack.ornamental) || attacks.filter((sound) => !sound.ornamental).length > 1
-      || attacks.some((sound) => !sound.ornamental && (outOfKey(sound.note, key)
+    const supportsSubdivision = (bassAttack && !bassAttack.ornament) || attacks.filter((sound) => !sound.ornament).length > 1
+      || attacks.some((sound) => !sound.ornament && (outOfKey(sound.note, key)
         || (active.length > 1 && previous && !previous.tones.some((tone) => sameSpelling(tone, sound.note)))));
-    if (!onGrid && !cadence && !(atEighth && (supportsSubdivision || !previous))) continue;
-    const lookAhead = sounds.slice(nextSound, nextSound + 4).filter((sound) => sound.time - time <= quarter);
-    const ranked = rank(library(key), active, lookAhead, key, previous, arrival ? 1 : departure ? 5 : undefined);
+    const analyse = onGrid || cadence || (atEighth && (supportsSubdivision || !previous));
+    const lookAhead = nextHarmony(sounds, active, nextSound, time, quarter);
+    const degree = arrival ? (arrival.key.id === key.id ? 1 : tonicizedRoot(key, arrival)) : departure?.key.id === key.id ? 5 : undefined;
+    const ranked = rank(library(key), active, lookAhead, key, previous, degree, Boolean(departure?.local));
+    const chromaticChord = ranked[0]?.chord;
+    if (analyse || attacks.some(({ note }) => outOfKey(note, keyAt(at)))) describeChromatic(at, attacks, key, chromaticChord, modulation);
+    if (!analyse) continue;
     const candidates = ranked.slice(0, 3);
     if (!candidates.length) {
       if (onGrid || cadence) linesOfReport.push(`${location(score, at)} · ${tonalKeyLabel(key)} · sin candidato claro para las voces dadas.`);
@@ -228,5 +336,5 @@ export function analyzeHarmony(score: Score, lines: Line[], keyAt: (at: Position
     previousAt = time;
     lastKey = key.id;
   }
-  return { tonalities, chords, linesOfReport, cadential };
+  return { tonalities, chords, linesOfReport, cadential, chromaticReport };
 }

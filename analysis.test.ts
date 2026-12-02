@@ -40,8 +40,34 @@ describe('Studio · enunciado MusicXML', () => {
     ));
     const analysis = analyzeScore(score, { soprano: score.lines[0].id, bass: score.lines[1].id }, 'major:C');
     const onEighth = analysis.chords.find(({ at }) => at.tick === 4);
-    expect(onEighth?.options[0].label).toBe('V');
-    expect(analysis.tonalities).toContainEqual({ at: { measure: 0, tick: 8 }, label: 'Sol mayor · llegada posible' });
+    expect(onEighth?.options[0].label).toBe('V/V');
+    expect(analysis.tonalities).toHaveLength(1);
+    expect(analysis.report).toContain('Posible tonicización de Sol mayor');
+    expect(analysis.report).toContain('Nota real de V/V en Do mayor');
+  });
+
+  it('lee el cromatismo por semitono como nota de paso si se mantiene el acorde', () => {
+    const cs = '<note><pitch><step>C</step><alter>1</alter><octave>4</octave></pitch><duration>1</duration></note>';
+    const score = parseMusicXML(xml(
+      part('T', [meter + note('C', 4, 1) + cs + note('D', 4, 1) + note('E', 4, 5)]),
+      part('B', [meter + note('C', 3, 8)]),
+    ));
+    const analysis = analyzeScore(score, { soprano: score.lines[0].id, bass: score.lines[1].id }, 'major:C');
+    expect(analysis.report).toContain('Posible nota extraña de paso; la lectura de I se mantiene.');
+    expect(analysis.chords.some(({ at }) => at.tick === 4)).toBe(false);
+  });
+
+  it('mantiene la nueva tonalidad cuando la cadencia se vuelve a confirmar', () => {
+    const fs = '<note><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>2</duration></note>';
+    const score = parseMusicXML(xml(
+      part('T', [meter + note('E', 4) + fs + note('G', 4) + note('E', 4), fs + note('G', 4, 6)]),
+      part('B', [meter + note('C', 3) + note('D', 3) + note('G', 3) + note('C', 3), note('D', 3) + note('G', 3, 6)]),
+    ));
+    const analysis = analyzeScore(score, { soprano: score.lines[0].id, bass: score.lines[1].id }, 'major:C');
+    expect(analysis.tonalities).toContainEqual({ at: { measure: 0, tick: 8 }, label: 'Sol mayor · modulación probable' });
+    expect(analysis.report).toContain('repite el cierre en la nueva tónica');
+    expect(analysis.report).toContain('Nota real en Sol mayor');
+    expect(analysis.chords.find(({ at }) => at.measure === 1 && at.tick === 0)?.options[0].label).toBe('V');
   });
 
   it('extiende la reexposición del inicio a través de una división formal y para al divergir', () => {
