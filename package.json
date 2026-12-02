@@ -5,9 +5,9 @@
   "type": "module",
   "engines": { "node": ">=22.12.0" },
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --open /app.html",
     "test": "vitest run",
-    "build": "vite build"
+    "build": "vite build && node scripts/standalone.mjs"
   },
   "devDependencies": {
     "jsdom": "29.1.1",

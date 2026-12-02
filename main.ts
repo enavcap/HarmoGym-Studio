@@ -1,5 +1,6 @@
 import { ALL_TONAL_KEYS, tonalKeyLabel } from '@/core/music/tonality/tonalTriadGenerator';
-import { analyzePrompt } from './analysis';
+import { analyzeScore } from './analysis';
+import { renderNotation } from './notation';
 import { parseMusicXML, type Score } from './musicxml';
 import './style.css';
 
@@ -19,6 +20,12 @@ app.innerHTML = `
   </form>
   <p id="status" role="status" aria-live="polite"></p>
 </section>
+<section id="visual-score" hidden aria-labelledby="score-heading">
+  <div class="score-heading"><h2 id="score-heading" tabindex="-1">Partitura analizada</h2>
+  <button type="button" id="toggle-chords" aria-controls="notation" aria-expanded="false">Mostrar pentagrama de acordes</button></div>
+  <p class="score-caption">En verde, los tramos dados. Las tonalidades proceden de la referencia inicial y de las armaduras escritas. Las tríadas son alternativas en los inicios y finales de tramo.</p>
+  <div id="notation"></div>
+</section>
 <section id="report" hidden><h2>Informe de análisis</h2><pre tabindex="0"></pre></section>
 `;
 const file = app.querySelector<HTMLInputElement>('#file')!;
@@ -30,9 +37,19 @@ const form = app.querySelector('form')!;
 const status = app.querySelector<HTMLElement>('#status')!;
 const report = app.querySelector<HTMLElement>('#report')!;
 const output = app.querySelector('pre')!;
+const visualScore = app.querySelector<HTMLElement>('#visual-score')!;
+const notation = app.querySelector<HTMLElement>('#notation')!;
+const toggle = app.querySelector<HTMLButtonElement>('#toggle-chords')!;
+toggle.addEventListener('click', () => {
+  const visible = notation.classList.toggle('show-chords');
+  toggle.setAttribute('aria-expanded', String(visible));
+  toggle.textContent = visible ? 'Ocultar pentagrama de acordes' : 'Mostrar pentagrama de acordes';
+});
 let score: Score | undefined;
 
 function invalidateReport() {
+  visualScore.hidden = true;
+  notation.replaceChildren();
   report.hidden = true;
   output.textContent = '';
 }
@@ -70,10 +87,14 @@ form.addEventListener('submit', (event) => {
   invalidateReport();
   if (!score) return;
   try {
-    output.textContent = analyzePrompt(score, { soprano: soprano.value, bass: bass.value }, key.value);
+    const assignment = { soprano: soprano.value, bass: bass.value };
+    const analysis = analyzeScore(score, assignment, key.value);
+    renderNotation(notation, score, analysis, assignment);
+    visualScore.hidden = false;
+    output.textContent = analysis.report;
     status.textContent = 'Análisis generado.';
     report.hidden = false;
-    output.focus();
+    visualScore.querySelector<HTMLElement>('h2')!.focus();
   } catch (error) {
     status.textContent = (error as Error).message;
   }

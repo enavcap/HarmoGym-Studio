@@ -57,7 +57,19 @@ function motifKey(attacks: PitchedEvent[]): string {
   }).join('|');
 }
 
+export interface PromptAnalysis {
+  report: string;
+  phrases: { role: Role; start: Position; end: Position }[];
+  matches: { source: Position; target: Position; end: Position; role: Role; consonances: number; coincident: number; attacks: PitchedEvent[]; duration: number }[];
+  tonalities: { at: Position; label: string }[];
+  chords: { at: Position; role: Role; options: { label: string; notes: PitchedEvent['note'][] }[] }[];
+}
+
 export function analyzePrompt(score: Score, assignment: Partial<Record<Role, string>>, initialKeyId: string): string {
+  return analyzeScore(score, assignment, initialKeyId).report;
+}
+
+export function analyzeScore(score: Score, assignment: Partial<Record<Role, string>>, initialKeyId: string): PromptAnalysis {
   if (assignment.bass && assignment.bass === assignment.soprano) throw new Error('Selecciona líneas distintas para bajo y tiple.');
   const initialKey = ALL_TONAL_KEYS.find((key) => key.id === initialKeyId);
   if (!initialKey) throw new Error('Indica la tonalidad inicial de referencia.');
@@ -111,6 +123,7 @@ export function analyzePrompt(score: Score, assignment: Partial<Record<Role, str
   const themes = [...patterns.values()].filter(({ occurrences }) => occurrences.length > 1).map(({ first, occurrences }) =>
     `${at(first)} · motivo de cuatro ataques con el mismo ritmo y perfil interválico en ${occurrences.map(at).join(' / ')}. Puede estar transportado.`);
   const exchanges: string[] = [];
+  const matches: PromptAnalysis['matches'] = [];
   for (let i = 1; i < phrases.length; i++) {
     const previous = phrases[i - 1], current = phrases[i];
     if (previous.role === current.role || previous.end > absolute(score, current.attacks[0].at)) continue;
@@ -137,12 +150,18 @@ export function analyzePrompt(score: Score, assignment: Partial<Record<Role, str
         const perfect = [1, 5].includes(interval.simple) && interval.quality === 'perfect';
         if (interval.semitones >= 0 && (imperfect || perfect)) consonances++;
       }
+      matches.push({ source: first.attacks[0].at, target: second.attacks[0].at,
+        end: endPosition(score, second), role: first.role, consonances, coincident: sharedAttacks.length,
+        attacks: first.attacks, duration });
       exchanges.push(`${at(first.attacks[0].at)} ↔ ${at(second.attacks[0].at)} · superposición de bajo y tiple: ${consonances} de ${sharedAttacks.length} ataques coincidentes forman consonancia. Comprobación parcial de encaje para reexposición. Las disonancias y los finales requieren interpretación.`);
     }
   }
   const harmony = [`Tonalidad inicial seleccionada · ${tonalKeyLabel(initialKey)}.`];
+  const tonalities: PromptAnalysis['tonalities'] = [{ at: { measure: 0, tick: 0 }, label: tonalKeyLabel(initialKey) }];
+  const chords: PromptAnalysis['chords'] = [];
   for (const [time, label] of declared) {
     const mark = score.keys.find(({ at: position }) => absolute(score, position) === time)!;
+    if (time > 0) tonalities.push({ at: mark.at, label: label || 'Tonalidad indeterminada' });
     harmony.push(`${at(mark.at)} · indicación escrita · ${label}. Una armadura por sí sola admite varias lecturas.`);
   }
   const chordOptions = new Map<string, ReturnType<typeof chordForDegree>[]>();
@@ -173,9 +192,17 @@ export function analyzePrompt(score: Score, assignment: Partial<Record<Role, str
       const options = chordOptions.get(key.id)!.flatMap((chord, index) => {
         const tone = chord?.tones.find(({ letter, accidental }) => letter === event.note.letter && accidental === event.note.accidental);
         const inversion = tone && ({ root: '', third: '6', fifth: '6/4', seventh: '' })[tone.role];
-        return tone ? [`${roman[index]}${phrase.role === 'bass' && inversion ? ` (${inversion})` : ''}`] : [];
+        if (!chord || !tone) return [];
+        const tones = phrase.role === 'bass' ? [...chord.tones.slice(chord.tones.indexOf(tone)), ...chord.tones.slice(0, chord.tones.indexOf(tone))] : chord.tones;
+        let octave = 3;
+        const notes = tones.map(({ letter, accidental }, toneIndex) => {
+          if (toneIndex && 'CDEFGAB'.indexOf(letter) < 'CDEFGAB'.indexOf(tones[toneIndex - 1].letter)) octave++;
+          return { letter, accidental, octave };
+        });
+        return [{ label: `${roman[index]}${phrase.role === 'bass' && inversion ? ` (${inversion})` : ''}`, notes }];
       });
-      harmony.push(`${at(event.at)} · ${roleLabel[phrase.role]} · tríadas compatibles en ${tonalKeyLabel(key)}: ${options.join(', ') || 'ninguna del repertorio diatónico/funcional consultado'}. Lectura provisional.`);
+      if (options.length) chords.push({ at: event.at, role: phrase.role, options });
+      harmony.push(`${at(event.at)} · ${roleLabel[phrase.role]} · tríadas compatibles en ${tonalKeyLabel(key)}: ${options.map(({ label }) => label).join(', ') || 'ninguna del repertorio diatónico/funcional consultado'}. Lectura provisional.`);
     }
     for (const event of phrase.attacks) {
       const key = keyAt(event.at);
@@ -186,11 +213,13 @@ export function analyzePrompt(score: Score, assignment: Partial<Record<Role, str
     }
   }
   const section = (heading: string, lines: string[], empty: string) => [heading, ...(lines.length ? lines : [empty])].join('\n');
-  return [
+  const report = [
     section('Forma · tramos delimitados por silencios, calderones o barras', form, ''),
     section('Relevo de voces y reexposición', exchanges, 'No se localizó un relevo entre tramos separados de bajo y tiple.'),
     section('Motivos recurrentes', themes, 'Sin coincidencias literales de ritmo y perfil interválico en los motivos iniciales de cuatro ataques.'),
     section('Armonía · indicios del enunciado', harmony, ''),
     ...(score.warnings.length ? [section('Observaciones de importación', score.warnings, '')] : []),
   ].join('\n\n');
+  return { report, phrases: phrases.map((phrase) => ({ role: phrase.role, start: phrase.attacks[0].at, end: endPosition(score, phrase) })),
+    matches, tonalities, chords };
 }

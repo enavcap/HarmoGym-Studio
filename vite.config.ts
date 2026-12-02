@@ -6,5 +6,9 @@ export default defineConfig({
   base: './',
   test: { include: ['analysis.test.ts'] },
   resolve: { alias: { '@': fileURLToPath(new URL('./vendor/harmogym/src', import.meta.url)) } },
-  build: { outDir: './dist', emptyOutDir: true },
+  build: {
+    outDir: './dist',
+    emptyOutDir: true,
+    rolldownOptions: { input: fileURLToPath(new URL('./app.html', import.meta.url)) },
+  },
 });

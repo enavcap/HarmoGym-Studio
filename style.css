@@ -16,3 +16,19 @@ fieldset { margin: 1.25rem 0 0; display: grid; gap: .75rem; border: 1px solid #d
 button { justify-self: start; padding: .45rem .85rem; border: 0; border-radius: .3rem; background: #225448; color: white; cursor: pointer; }
 h2 { margin-top: 0; }
 pre { margin-bottom: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.score-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .75rem; }
+.score-heading h2 { margin: 0; }
+.score-caption { color: #4a544f; font-size: .9rem; }
+.score-scroll { overflow-x: auto; margin: .5rem 0 0; padding-bottom: .5rem; }
+.score-system { border-bottom: 1px solid #d5dad3; background: #fff; }
+.score-system svg { display: block; width: 100%; }
+.score-system .chord-staff { display: none; }
+.show-chords .chord-staff { display: block; }
+.score-system text { fill: currentColor; font-size: 13px; }
+.score-system .staff-label { font-weight: 650; }
+.score-system .music-clef { font-family: 'Bravura', 'Noto Music', 'Segoe UI Symbol', serif; font-size: 38px; }
+.score-system .music-symbol, .score-system .rest-mark { font-family: 'Bravura', 'Noto Music', 'Segoe UI Symbol', serif; font-size: 18px; }
+.score-system .measure-number { color: #545d58; font-size: 11px; }
+.tonal-mark, .form-mark { color: #225448; font-weight: 650; }
+.match-mark, .projected-note { color: #672a9b; font-weight: 650; }
+.chord-option { color: #244e78; }

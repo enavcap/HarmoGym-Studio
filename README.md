@@ -14,7 +14,9 @@ npm run dev
 npm run build
 ```
 
-La compilación queda en `dist/`. Incluye partes del motor necesarias para el análisis en el navegador. Conserva el acceso restringido a ese directorio al compartir una compilación mientras el motor siga siendo privado.
+La entrada de desarrollo es `app.html`. La compilación genera un `dist/index.html` autónomo. Para actualizar la publicación, copia ese archivo a `index.html` en la raíz y confirma el cambio en `main`. El flujo de Pages publica ese archivo sin descargar el submódulo. El HTML público incorpora las partes del motor que ejecuta el navegador.
+
+La vista de partitura representa las voces dadas. Señala los tramos, las tonalidades de referencia y el encaje de una voz sobre el tramo candidato a reexposición. El pentagrama inferior muestra las tríadas alternativas al comienzo y al final de cada tramo.
 
 La forma se aproxima a partir de tramos separados por pausas, calderones y barras dobles. La comprobación de reexposición superpone el inicio de tramos complementarios y compara los ataques coincidentes. El análisis temático busca coincidencias interválicas y rítmicas en motivos iniciales de cuatro ataques. El análisis armónico comunica tríadas posibles en puntos de inicio y cierre, indicios cadenciales, contextos de tonalidad escritos y cromatismos. El núcleo tonal es el de HarmoGym.
 
