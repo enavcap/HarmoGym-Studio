@@ -21,6 +21,6 @@ pre { margin-bottom: 0; font: inherit; white-space: pre-wrap; overflow-wrap: any
 .score-caption { color: #4a544f; font-size: .9rem; }
 .notation-controls { display: flex; flex-wrap: wrap; gap: .75rem 1rem; }
 .engraved-score { overflow-x: auto; margin: .75rem 0 0; }
-.engraved-score svg { display: block; width: 100%; min-width: 32rem; height: auto; }
+.engraved-score svg { display: block; width: 100%; min-width: 36rem; height: auto; }
 .engraved-score svg svg { width: auto; min-width: 0; }
 .engraved-score svg + svg { border-top: 1px solid #d5dad3; }

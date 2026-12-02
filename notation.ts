@@ -4,11 +4,14 @@ import { absolute, location, type Position, type Score, type ScoreEvent } from '
 type Role = 'soprano' | 'bass';
 type Match = PromptAnalysis['matches'][number];
 type Pitch = NonNullable<ScoreEvent['note']>;
+type EngravingOptions = Record<string, string | number | boolean | string[]>;
 type Toolkit = {
-  setOptions(options: Record<string, string | number | boolean>): void;
+  setOptions(options: EngravingOptions): void;
   loadData(xml: string): boolean;
   getPageCount(): number;
   renderToSVG(page: number): string;
+  renderToTimemap(options: { includeMeasures: boolean }): { on?: string[]; qstamp: number }[];
+  getMEI(): string;
   destroy(): void;
 };
 type Verovio = { module: { onRuntimeInitialized: () => void }; toolkit: new () => Toolkit };
@@ -17,36 +20,67 @@ const roleName = { soprano: 'Tiple', bass: 'Bajo' };
 const green = '#225448';
 const purple = '#672A9B';
 const blue = '#244E78';
-let engraver: Promise<Verovio> | undefined;
+type HarmonyNotation = {
+  opciones: EngravingOptions;
+  preparar(xml: string, context: { fuente: 'edicion' }): string;
+  ligadurasPendientes(xml: string): unknown[];
+  ligadurasMEI(mei: string, ties: unknown[]): string;
+  limpiarNumeros(page: SVGElement): void;
+  svg: { aplicar(page: SVGElement, attacks: Map<string, number>): void };
+};
+type MusicWindow = Window & { verovio?: Verovio; Notacion?: HarmonyNotation };
 
-function loadVerovio(): Promise<Verovio> {
-  if (engraver) return engraver;
-  engraver = new Promise<Verovio>((resolve, reject) => {
+const harmonyFinder = 'https://cdn.jsdelivr.net/gh/enavcap/HarmonyFinder@5e917ba8d24b5b68b89c325896a2e96bf27bf2ae/web/';
+const scripts = [
+  ['musica.js', 'bnmfbAiHrq2z0YlZBNGFMqO9ZVvu9qYDfLcSefN38pFsSVhmcY86wMcqlTH7vmd1'],
+  ['notacion.js', 'SnCGhQDIyb1TruRjB+H7avhQIVymvka4KCbF8QSaDHDgHw/ZLGLZCVrm2FXKC8ra'],
+  ['notacion_svg.js', '4dPkhkN5dNkY9YoKYTneDMqiqJVHAFgyJWh92gBo+4qcq8oN/n0eIu6l4nyDiy2M'],
+] as const;
+let engine: Promise<{ verovio: Verovio; notation: HarmonyNotation }> | undefined;
+
+function loadScript<T>(url: string, hash: string, ready: (resolve: (value: T) => void, reject: () => void) => void) {
+  return new Promise<T>((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = 'https://www.verovio.org/javascript/6.4.1/verovio-toolkit-wasm.js';
-    script.crossOrigin = 'anonymous';
-    script.integrity = 'sha384-hzhma/xoJaEwUDLEd6OT7wWvVK1Tuj9yic8bwZJZIfY8U0G/RSkmFCGBZYm9AOWI';
-    const timeout = window.setTimeout(() => fail(), 20000);
     const fail = () => {
       window.clearTimeout(timeout);
       script.remove();
-      reject(new Error('No se pudo cargar el grabador de partituras. Comprueba la conexión e inténtalo de nuevo.'));
+      reject(new Error('No se pudo cargar el motor de notación de HarmonyFinder. Comprueba la conexión e inténtalo de nuevo.'));
     };
+    const timeout = window.setTimeout(fail, 20000);
+    script.src = url;
+    script.crossOrigin = 'anonymous';
+    script.integrity = 'sha384-' + hash;
     script.onerror = fail;
-    script.onload = () => {
-      const library = (window as Window & { verovio?: Verovio }).verovio;
-      if (!library) return fail();
-      library.module.onRuntimeInitialized = () => {
-        window.clearTimeout(timeout);
-        resolve(library);
-      };
-    };
+    script.onload = () => ready((value) => {
+      window.clearTimeout(timeout);
+      resolve(value);
+    }, fail);
     document.head.append(script);
-  }).catch((error: unknown) => {
-    engraver = undefined;
+  });
+}
+
+function loadEngine() {
+  if (engine) return engine;
+  const browser = window as MusicWindow;
+  const verovio = loadScript<Verovio>('https://cdn.jsdelivr.net/npm/verovio@6.3.0/dist/verovio-toolkit-wasm.js',
+    '7oICD/hf52uWdE8X0lMFqe7iIspaUj3aQjeZUnBQZpxjrZcHtqlRd3C78cje2e19', (resolve, reject) => {
+      const library = browser.verovio;
+      if (!library) return reject();
+      library.module.onRuntimeInitialized = () => resolve(library);
+    });
+  const harmony = (async () => {
+    for (const [file, hash] of scripts) {
+      await loadScript(harmonyFinder + file, hash, (resolve) => resolve(undefined));
+    }
+    const notation = browser.Notacion;
+    if (!notation?.svg?.aplicar) throw new Error('El motor de notación de HarmonyFinder no está disponible.');
+    return notation;
+  })();
+  engine = Promise.all([verovio, harmony]).then(([verovio, notation]) => ({ verovio, notation })).catch((error: unknown) => {
+    engine = undefined;
     throw error;
   });
-  return engraver;
+  return engine;
 }
 
 function xmlNode(document: Document, tag: string, value?: string | number, attrs: Record<string, string> = {}) {
@@ -271,6 +305,7 @@ export function renderNotation(container: HTMLElement, xml: string, score: Score
   container.replaceChildren(controls, caption, status, scroller);
 
   let engraving = 0;
+  let preparedXML: string | undefined;
   let showChords = false;
   const updateToggle = () => {
     toggle.setAttribute('aria-expanded', String(showChords));
@@ -286,19 +321,30 @@ export function renderNotation(container: HTMLElement, xml: string, score: Score
       : analysis.matches.length ? '' : 'No se ha localizado una superposición candidata.';
     status.textContent = 'Preparando la partitura…';
     try {
-      const library = await loadVerovio();
+      const { verovio, notation } = await loadEngine();
       if (!scroller.isConnected || request !== engraving) return;
-      const toolkit = new library.toolkit();
+      const toolkit = new verovio.toolkit();
       try {
-        toolkit.setOptions({ breaks: 'auto', adjustPageHeight: true, svgViewBox: true,
-          pageWidth: Math.max(1300, Math.min(2350, Math.round(scroller.clientWidth * 2.5))),
-          pageHeight: 2300, scale: 40, header: 'none', footer: 'none', spacingStaff: 13 });
-        if (!toolkit.loadData(edition(xml, score, analysis, assignment, match, showChords, Number(alternatives.value)))) {
+        toolkit.setOptions({ ...notation.opciones, breaks: 'auto', adjustPageHeight: true, svgViewBox: true,
+          pageWidth: Math.max(1550, Math.min(2350, Math.round(scroller.clientWidth * 2.4))),
+          pageHeight: 2300, scale: 38, header: 'none', footer: 'none', mnumInterval: 1 });
+        preparedXML ??= notation.preparar(xml, { fuente: 'edicion' });
+        const annotated = edition(preparedXML, score, analysis, assignment, match, showChords, Number(alternatives.value));
+        const ties = notation.ligadurasPendientes(annotated);
+        if (!toolkit.loadData(annotated) || (ties.length && !toolkit.loadData(notation.ligadurasMEI(toolkit.getMEI(), ties)))) {
           throw new Error('No se pudo grabar la partitura importada.');
         }
         const pages = Array.from({ length: toolkit.getPageCount() }, (_, index) => safeSVG(toolkit.renderToSVG(index + 1), index + 1));
         if (!pages.length) throw new Error('El grabador no encontró páginas de música.');
+        const attacks = new Map<string, number>();
+        for (const event of toolkit.renderToTimemap({ includeMeasures: true })) {
+          for (const id of event.on ?? []) attacks.set(id, event.qstamp);
+        }
         scroller.replaceChildren(...pages);
+        for (const page of pages) {
+          notation.limpiarNumeros(page);
+          notation.svg.aplicar(page, attacks);
+        }
       } finally {
         toolkit.destroy();
       }
